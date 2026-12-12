@@ -41,7 +41,7 @@ REG_LAYER = f"{ARCGIS}/bseed_rental_registrations/FeatureServer/0"
 CERT_PAGE = "https://data.detroitmi.gov/datasets/detroitmi::active-residential-certificates-of-compliance/about"
 REG_PAGE = "https://data.detroitmi.gov/datasets/detroitmi::rental-registrations/about"
 
-DIRECTIONS = {"N", "S", "E", "W", "NORTH", "SOUTH", "EAST", "WEST"}
+DIR_CANON = {"N": "N", "NORTH": "N", "S": "S", "SOUTH": "S", "E": "E", "EAST": "E", "W": "W", "WEST": "W"}
 LOCAL_NEWS = [
     "bridgedetroit.com", "outliermedia.org", "freep.com", "detroitnews.com",
     "cbsnews.com", "clickondetroit.com", "planetdetroit.org", "michiganlegalhelp.org",
@@ -56,8 +56,15 @@ def _noop(kind: str, detail: str) -> None:
 
 # ---------------------------------------------------------------- 1. City data
 
-SUFFIXES = {"ST", "STREET", "AVE", "AV", "AVENUE", "BLVD", "BOULEVARD", "RD", "ROAD", "DR", "DRIVE",
-            "CT", "COURT", "PL", "PLACE", "LN", "LANE", "PKWY", "PARKWAY", "TER", "TERRACE", "HWY", "CIR", "WAY"}
+TYPE_CANON = {
+    "ST": "ST", "STREET": "ST", "AVE": "AVE", "AV": "AVE", "AVENUE": "AVE", "BLVD": "BLVD", "BOULEVARD": "BLVD",
+    "RD": "RD", "ROAD": "RD", "DR": "DR", "DRIVE": "DR", "CT": "CT", "COURT": "CT", "PL": "PL", "PLACE": "PL",
+    "LN": "LN", "LANE": "LN", "PKWY": "PKWY", "PARKWAY": "PKWY", "TER": "TER", "TERRACE": "TER",
+    "HWY": "HWY", "HIGHWAY": "HWY", "CIR": "CIR", "CIRCLE": "CIR", "WAY": "WAY",
+    # Also used as street_type in the city data ('15330 Asbury Park' = name Asbury, type Park).
+    "PARK": "PARK", "ROW": "ROW", "GDNS": "GDNS", "GARDENS": "GDNS", "FWY": "FWY", "FREEWAY": "FWY",
+    "SQ": "SQ", "SQUARE": "SQ", "TRL": "TRL", "TRAIL": "TRL",
+}
 
 
 # City data mixes "Seven Mile" / "7 Mile", "Second" / "2nd": compare in digit form.
@@ -71,32 +78,93 @@ WORD_FOR = {v: k for k, v in NUM_WORDS.items()}
 CITY_STATE = {"DETROIT", "MI", "MICH", "MICHIGAN"}
 
 
+def _tokens(text: str | None) -> list[str]:
+    return re.sub(r"[^A-Z0-9 ]", " ", (text or "").upper()).split()
+
+
+def split_street(tokens: list[str]) -> tuple[str | None, str, str | None]:
+    """['W', 'GRAND', 'BLVD'] -> ('W', 'GRAND', 'BLVD'); ['SEVEN', 'MILE'] -> (None, '7 MILE', None).
+
+    Direction and type are canonical (WEST -> W, STREET -> ST). The name always keeps at least one word,
+    so 'North St' stays name 'NORTH'.
+    """
+    tokens = list(tokens)
+    prefix = typ = None
+    if len(tokens) > 2 and tokens[-1] in DIR_CANON and tokens[-2] in TYPE_CANON:  # 'Main St W'
+        prefix = DIR_CANON[tokens.pop()]
+    if len(tokens) > 1 and tokens[-1] in TYPE_CANON:
+        typ = TYPE_CANON[tokens.pop()]
+    if prefix is None and len(tokens) > 1 and tokens[0] in DIR_CANON:
+        prefix = DIR_CANON[tokens.pop(0)]
+    return prefix, " ".join(NUM_WORDS.get(t, t) for t in tokens), typ
+
+
 def street_key(name: str) -> str:
-    """Normalize a street name for exact comparison: 'W. Grand Blvd' -> 'GRAND', 'Seven Mile Rd' -> '7 MILE'."""
-    tokens = re.sub(r"[^A-Z0-9 ]", " ", (name or "").upper()).split()
-    return " ".join(NUM_WORDS.get(t, t) for t in tokens if t not in DIRECTIONS and t not in SUFFIXES)
+    """Street name without direction/type, numbers in digit form: 'W. Grand Blvd' -> 'GRAND'."""
+    return split_street(_tokens(name))[1]
+
+
+def parse_street_input(address: str) -> tuple[int | None, str | None, str | None, str | None]:
+    """'100-110 W Grand Blvd Apt 2, Detroit MI' -> (100, 'W', 'GRAND', 'BLVD')."""
+    a = address.upper().split(",")[0]
+    a = re.sub(r"\b(APT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a).strip()
+    a = re.sub(r"^(\d+)\s*-\s*\d+[A-Z]?\b", r"\1", a)  # range '100-110 Main' -> 100
+    a = re.sub(r"^(\d+)\s+\d+/\d+\b", r"\1", a)        # fraction '123 1/2 Main' -> 123
+    a = re.sub(r"^(\d+)[A-Z]\b", r"\1", a)                # letter '100A Main' -> 100
+    tokens = _tokens(a)
+    if not tokens or not tokens[0].isdigit():
+        return None, None, None, None
+    street = tokens[1:]
+    # '17189 Wisconsin St Detroit MI 48221': drop trailing city/state/ZIP, keep at least one street word.
+    while len(street) > 1 and (street[-1] in CITY_STATE or re.fullmatch(r"\d{5}", street[-1])):
+        street.pop()
+    if not street:
+        return int(tokens[0]), None, None, None
+    prefix, name, typ = split_street(street)
+    return int(tokens[0]), prefix, (name or None), typ
 
 
 def parse_address(address: str) -> tuple[int | None, str | None]:
-    """'17189 Wisconsin St, Detroit MI' -> (17189, 'WISCONSIN'); '35 Grand River Ave' -> (35, 'GRAND RIVER')."""
-    a = address.upper().split(",")[0]
-    a = re.sub(r"\b(APT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a)
-    a = re.sub(r"[^A-Z0-9 ]", " ", a)
-    tokens = a.split()
-    if not tokens or not tokens[0].isdigit():
-        return None, None
-    street_tokens = tokens[1:]
-    # "17189 Wisconsin St Detroit MI 48221": drop trailing city/state/ZIP, keep at least one street word.
-    while len(street_tokens) > 1 and (street_tokens[-1] in CITY_STATE or re.fullmatch(r"\d{5}", street_tokens[-1])):
-        street_tokens.pop()
-    key = street_key(" ".join(street_tokens))
-    return int(tokens[0]), (key or None)
+    """'17189 Wisconsin St, Detroit MI' -> (17189, 'WISCONSIN')."""
+    number, _, name, _ = parse_street_input(address)
+    return number, name
+
+
+def _record_parts(rec: dict) -> tuple[str | None, str, str | None]:
+    """City row -> (direction, name, type), preferring the structured street_prefix/street_type fields."""
+    prefix, name, typ = split_street(_tokens(rec.get("street_name")))
+    p = DIR_CANON.get((rec.get("street_prefix") or "").upper().strip(". "))
+    t = TYPE_CANON.get((rec.get("street_type") or "").upper().strip(". "))
+    return p or prefix, name, t or typ
+
+
+def _same_street(want: tuple, rec: dict) -> bool:
+    """Name must match. Direction and type must match when BOTH sides have one (Park Ave != Park St)."""
+    w_prefix, w_name, w_type = want
+    r_prefix, r_name, r_type = _record_parts(rec)
+    return (r_name == w_name
+            and (w_prefix is None or r_prefix is None or w_prefix == r_prefix)
+            and (w_type is None or r_type is None or w_type == r_type))
+
+
+def _days_left(cert: dict, today: dt.date) -> int | None:
+    """Days until expiry from expired_date (authoritative); num_days_until_expired only as a fallback."""
+    value = cert.get("expired_date")
+    try:
+        if isinstance(value, (int, float)):
+            return (dt.datetime.fromtimestamp(value / 1000).date() - today).days
+        if value:
+            return (dt.date.fromisoformat(str(value)[:10]) - today).days
+    except (ValueError, OSError):
+        pass
+    return cert.get("num_days_until_expired")
 
 
 def _query(layer: str, number: int, street: str, fields: str) -> list[dict]:
     first = street.split()[0]
-    prefixes = {first} | ({WORD_FOR[first]} if first in WORD_FOR else set())  # '7' -> also 'SEVEN'
-    like = " OR ".join(f"UPPER(street_name) LIKE '{p}%'" for p in sorted(prefixes))
+    words = {first} | ({WORD_FOR[first]} if first in WORD_FOR else set())  # '7' -> also 'SEVEN'
+    # Word at the start of street_name, or later in it ('W. 10 Mile'). Exact matching happens in Python.
+    like = " OR ".join(f"UPPER(street_name) LIKE '{w}%' OR UPPER(street_name) LIKE '% {w}%'" for w in sorted(words))
     r = requests.get(
         f"{layer}/query",
         params={
@@ -125,40 +193,49 @@ def _last_updated(layer: str) -> str | None:
 def lookup_rental(address: str) -> dict:
     """Check the City of Detroit's live rental lists for one address.
 
-    status: "certified" | "expiring" (<60 days) | "registered_only" | "not_found" | "error"
+    status: "certified" | "expiring" (<60 days) | "expired" | "registered_only" | "not_found" | "error"
     """
-    number, street = parse_address(address)
+    number, prefix, street, typ = parse_street_input(address)
     result: dict = {"input": address, "sources": [CERT_PAGE, REG_PAGE]}
     if number is None or street is None:
         result.update(status="error", detail="Could not read a street number and name. Try '17189 Wisconsin St'.")
         return result
     try:
         certs = _query(CERT_LAYER, number, street,
-                       "address,street_name,issued_date,expired_date,num_days_until_expired,neighborhood,council_district,record_id")
+                       "address,street_prefix,street_name,street_type,issued_date,expired_date,num_days_until_expired,"
+                       "neighborhood,council_district,record_id")
         regs = _query(REG_LAYER, number, street,
-                      "address,street_name,issued_date,registration_type,neighborhood,council_district,record_id")
+                      "address,street_prefix,street_name,street_type,issued_date,registration_type,neighborhood,"
+                      "council_district,record_id")
     except Exception as exc:  # network / ArcGIS error: keep going without city data
         result.update(status="error", detail=f"City data lookup failed: {exc}")
         return result
 
-    # The query is a broad prefix match ('GRAND%' also hits Grand River, Grandville...).
-    # Only exact street-name matches decide the status; the rest are reported as near misses.
-    exact = lambda rows: [r for r in rows if street_key(r.get("street_name", "")) == street]
+    # The query is broad ('GRAND%' also hits Grand River, E Grand Blvd, W Grand St...).
+    # Only exact street matches decide the status; the rest are reported as near misses.
+    want = (prefix, street, typ)
+    exact = lambda rows: [r for r in rows if _same_street(want, r)]
     near = sorted({r.get("address") for r in certs + regs if r.get("address")}
                   - {r.get("address") for r in exact(certs) + exact(regs)})
     certs, regs = exact(certs), exact(regs)
+    today = dt.date.today()
+    valid = [c for c in certs if (_days_left(c, today) is None or _days_left(c, today) >= 0)]
+    expired = [c for c in certs if c not in valid]
     if near:
         result["other_streets_same_number"] = near
     result.update(
-        matched_street=street,
-        certificates=certs,
+        matched_street=" ".join(x for x in (prefix, street, typ) if x),
+        certificates=valid,
+        expired_certificates=expired,
         registrations=regs,
         cert_data_updated=_last_updated(CERT_LAYER),
         reg_data_updated=_last_updated(REG_LAYER),
     )
-    if certs:
-        days = min(c.get("num_days_until_expired") if c.get("num_days_until_expired") is not None else 9999 for c in certs)
+    if valid:
+        days = min(d if (d := _days_left(c, today)) is not None else 9999 for c in valid)
         result["status"] = "expiring" if days < 60 else "certified"
+    elif expired:
+        result["status"] = "expired"
     elif regs:
         result["status"] = "registered_only"
     else:
@@ -171,6 +248,7 @@ STATUS_TEXT = {
     "expiring": "⚠️ Certificate of Compliance expires within 60 days",
     "registered_only": "❌ Registered as a rental, but NO active Certificate of Compliance",
     "not_found": "❌ Not found on the city's rental lists (no registration, no certificate)",
+    "expired": "❌ Certificate of Compliance EXPIRED (no active certificate)",
     "error": "❓ Could not check city data",
 }
 
