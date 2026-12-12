@@ -2,7 +2,7 @@
 import html
 import inspect
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from urllib.parse import urlparse
 
 import streamlit as st
@@ -10,7 +10,7 @@ from dotenv import find_dotenv, load_dotenv
 
 load_dotenv(find_dotenv())
 
-from rental_check import DEFAULT_MODEL, check_rental, explain, lookup_rental  # noqa: E402
+from rental_check import DETROIT, DEFAULT_MODEL, check_rental, explain, lookup_rental  # noqa: E402
 
 EXAMPLE_CERTIFIED = "17189 Wisconsin St"
 EXAMPLE_NOT_CERTIFIED = "12772 Griggs St"
@@ -132,7 +132,7 @@ def fmt_date(value) -> str:
         return "unknown"
     try:
         if isinstance(value, (int, float)):
-            return datetime.fromtimestamp(value / 1000, tz=timezone.utc).strftime("%b %d, %Y")
+            return datetime.fromtimestamp(value / 1000, tz=DETROIT).strftime("%b %d, %Y")
         return str(value)
     except Exception:
         return str(value)
@@ -449,83 +449,91 @@ AGAIN_LINK = '<a class="again" href="#top" target="_self">↑ Check another addr
 RESULT_ANCHOR = '<div id="result-anchor"></div><div class="section-label">Result</div>'
 
 # ---------------------------------------------------------------- run
-if run:
-    address = st.session_state[addr_key()].strip()
-    if not address:
-        st.warning("Enter a Detroit street address first, like 17189 Wisconsin St.")
-        st.stop()
+# One slot for the whole result area: a new run (even an empty-box submit) replaces the old result at once,
+# instead of leaving it on screen until the new run finishes.
+result_area = st.empty()
+with result_area.container():
+    if run:
+        address = st.session_state[addr_key()].strip()
+        st.session_state.last = None  # any new submit replaces the old result, even one that fails validation
+        if not address:
+            st.warning("Enter a Detroit street address first, like 17189 Wisconsin St.")
+            st.stop()
 
-    st.session_state.last = None  # a new check replaces the old result
-    st.markdown(RESULT_ANCHOR, unsafe_allow_html=True)
-    verdict_slot = st.empty()
-    near_slot = st.empty()
+        st.markdown(RESULT_ANCHOR, unsafe_allow_html=True)
+        verdict_slot = st.empty()
+        near_slot = st.empty()
 
-    # Step 1: city data first, so the renter sees their status in seconds, not after the research.
-    with st.spinner("Checking the City of Detroit's live rental lists..."):
-        quick = lookup_rental(address)
-    if quick.get("status") == "error" and str(quick.get("detail", "")).startswith("Could not read"):
-        # Input problem, not a data problem: ask for a fix instead of spending ~40s of research.
-        verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
-        st.stop()
-    verdict_slot.markdown(verdict_card(quick), unsafe_allow_html=True)
-    scroll_to_result_on_phones()
-    if near_miss_caption(quick):
-        near_slot.caption(near_miss_caption(quick))
+        # Step 1: city data first, so the renter sees their status in seconds, not after the research.
+        with st.spinner("Checking the City of Detroit's live rental lists..."):
+            quick = lookup_rental(address)
+        if quick.get("status") == "error" and str(quick.get("detail", "")).startswith("Could not read"):
+            # Input problem, not a data problem: ask for a fix instead of spending ~40s of research.
+            verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
+            st.stop()
+        verdict_slot.markdown(verdict_card(quick), unsafe_allow_html=True)
+        scroll_to_result_on_phones()
+        if near_miss_caption(quick):
+            near_slot.caption(near_miss_caption(quick))
 
-    st.markdown('<div class="section-label">What we checked, live</div>', unsafe_allow_html=True)
-    tracker_slot = st.empty()
-    counts: dict = {}
-    log: list[str] = []
-    tracker_slot.markdown(tracker_html(counts, "City data", False), unsafe_allow_html=True)
+        st.markdown('<div class="section-label">What we checked, live</div>', unsafe_allow_html=True)
+        tracker_slot = st.empty()
+        counts: dict = {}
+        log: list[str] = []
+        tracker_slot.markdown(tracker_html(counts, "City data", False), unsafe_allow_html=True)
 
-    try:
-        with st.status("Researching today's renter rules with Tavily + Claude (usually under a minute)...",
-                       expanded=True) as status:
+        try:
+            with st.status("Researching today's renter rules with Tavily + Claude (usually under a minute)...",
+                           expanded=True) as status:
 
-            def on_event(kind: str, detail: str) -> None:
-                if kind == "Done":
-                    return
-                if kind == "City data" and detail.startswith("Checking"):
-                    counts["City data"] = 1
-                elif kind != "City data":
-                    counts[kind] = counts.get(kind, 0) + 1
-                tracker_slot.markdown(tracker_html(counts, kind, False), unsafe_allow_html=True)
-                line = f"{LOG_ICONS.get(kind, '•')} **{kind}**: {detail}"
-                log.append(line)
+                def on_event(kind: str, detail: str) -> None:
+                    if kind == "Done":
+                        return
+                    if kind == "City data" and detail.startswith("Checking"):
+                        counts["City data"] = 1
+                    elif kind != "City data":
+                        counts[kind] = counts.get(kind, 0) + 1
+                    tracker_slot.markdown(tracker_html(counts, kind, False), unsafe_allow_html=True)
+                    line = f"{LOG_ICONS.get(kind, '•')} **{kind}**: {detail}"
+                    log.append(line)
+                    st.write(line)
+
+                extra = {"situation": situation or ""} if ENGINE_TAKES_SITUATION else {}
+                result = check_rental(address, model=model, on_event=on_event, **extra)
+                status.update(label=done_label(result), state="complete", expanded=False)
+            tracker_slot.markdown(tracker_html(counts, None, True), unsafe_allow_html=True)
+
+            # The engine re-runs the lookup; show its copy (identical source, latest).
+            verdict_slot.markdown(verdict_card(result["lookup"]), unsafe_allow_html=True)
+            render_answer(result)
+            st.markdown(AGAIN_LINK, unsafe_allow_html=True)
+            # Keep the finished result so other reruns (e.g. changing the model) redraw it instead of clearing it.
+            st.session_state.last = {"address": address, "situation": situation or "", "result": result,
+                                     "counts": counts, "log": log}
+        except Exception as exc:  # noqa: BLE001
+            msg = explain(exc)
+            if msg:
+                st.error(msg)
+            else:
+                st.exception(exc)
+
+    elif st.session_state.last:
+        last = st.session_state.last
+        result = last["result"]
+        if (situation or "") != last.get("situation", ""):
+            st.info(f"Inputs changed. Press **Check rental** to update. Showing the earlier result for "
+                    f"**{last['address']}**.")
+        st.markdown(RESULT_ANCHOR, unsafe_allow_html=True)
+        st.markdown(verdict_card(result["lookup"]), unsafe_allow_html=True)
+        if near_miss_caption(result["lookup"]):
+            st.caption(near_miss_caption(result["lookup"]))
+        st.markdown('<div class="section-label">What we checked, live</div>', unsafe_allow_html=True)
+        st.markdown(tracker_html(last["counts"], None, True), unsafe_allow_html=True)
+        with st.expander(done_label(result), expanded=False):
+            for line in last["log"]:
                 st.write(line)
-
-            extra = {"situation": situation or ""} if ENGINE_TAKES_SITUATION else {}
-            result = check_rental(address, model=model, on_event=on_event, **extra)
-            status.update(label=done_label(result), state="complete", expanded=False)
-        tracker_slot.markdown(tracker_html(counts, None, True), unsafe_allow_html=True)
-
-        # The engine re-runs the lookup; show its copy (identical source, latest).
-        verdict_slot.markdown(verdict_card(result["lookup"]), unsafe_allow_html=True)
         render_answer(result)
         st.markdown(AGAIN_LINK, unsafe_allow_html=True)
-        # Keep the finished result so other reruns (e.g. changing the model) redraw it instead of clearing it.
-        st.session_state.last = {"address": address, "result": result, "counts": counts, "log": log}
-    except Exception as exc:  # noqa: BLE001
-        msg = explain(exc)
-        if msg:
-            st.error(msg)
-        else:
-            st.exception(exc)
-
-elif st.session_state.last:
-    last = st.session_state.last
-    result = last["result"]
-    st.markdown(RESULT_ANCHOR, unsafe_allow_html=True)
-    st.markdown(verdict_card(result["lookup"]), unsafe_allow_html=True)
-    if near_miss_caption(result["lookup"]):
-        st.caption(near_miss_caption(result["lookup"]))
-    st.markdown('<div class="section-label">What we checked, live</div>', unsafe_allow_html=True)
-    st.markdown(tracker_html(last["counts"], None, True), unsafe_allow_html=True)
-    with st.expander(done_label(result), expanded=False):
-        for line in last["log"]:
-            st.write(line)
-    render_answer(result)
-    st.markdown(AGAIN_LINK, unsafe_allow_html=True)
 
 st.divider()
 st.caption(
