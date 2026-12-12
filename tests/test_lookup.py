@@ -112,8 +112,16 @@ def test_park_ave_is_not_park_st():
     assert "35 Park St" in res.get("other_streets_same_number", [])
 
 
-def test_park_without_suffix_matches_either():
-    assert status("35 Park") == "certified"
+def test_park_without_suffix_is_ambiguous_never_certified():
+    res = rc.lookup_rental("35 Park")  # city has 35 Park St (certified) AND 35 Park Ave (registered)
+    assert res["status"] == "not_found" and res.get("ambiguous") is True
+    assert {"35 Park St", "35 Park Ave"} <= set(res["other_streets_same_number"])
+
+
+@pytest.mark.parametrize("address", ["17189 Wisconsin St Detroit MI 48221-1234",
+                                     "17189 Wisconsin St, Detroit, MI 48221-1234"])
+def test_zip_plus_four(address):
+    assert status(address) == "certified"
 
 
 def test_direction_mismatch_is_not_a_match():

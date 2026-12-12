@@ -19,6 +19,7 @@ PARCELS = {
              "amt_sale_price": 94900, "year_built": 1929},
     "222.": {"parcel_id": "222.", "street_name": "OTHER", "taxpayer_1": "ACME RENTALS LLC"},
     "333.": {"parcel_id": "333.", "street_name": "THIRD", "taxpayer_1": "ACME RENTALS LLC"},
+    "444.": {"parcel_id": "444.", "street_prefix": "E", "street_name": "GRAND", "taxpayer_1": "EAST SIDE OWNER LLC"},
 }
 VIEW = {
     "111.": {"parcel_id": "111.", "current_reg_record": "REG1", "current_cofc_expired_date": FUTURE},
@@ -55,6 +56,8 @@ def fake_get(url, params=None, timeout=None, blight_fails=False):
             return feats([{"parcel_id": p["parcel_id"]} for p in PARCELS.values() if p["taxpayer_1"] == m.group(1)])
         if m := re.search(r"parcel_id = '(.+)'", where):
             return feats([PARCELS[m.group(1)]] if m.group(1) in PARCELS else [])
+        if "street_number = '320'" in where:  # only 320 E Grand has a parcel
+            return feats([{"parcel_id": "444.", "street_prefix": "E", "street_name": "GRAND"}])
         return feats([PARCELS["111."]] if "street_number = '17189'" in where else [])
     if "compliance_public_view" in url:
         ids = re.findall(r"'([^']+)'", where)
@@ -176,3 +179,8 @@ def test_situation_steers_first_search(monkeypatch):
     monkeypatch.setattr(rc, "Anthropic", lambda **kw: SimpleNamespace(messages=fake2))
     rc.check_rental("17189 Wisconsin St")
     assert "FIRST search must target" not in fake2.seen[0]["system"]
+
+
+def test_property_fallback_respects_direction():
+    p = rc.lookup_property({"input": "320 W Grand Blvd", "status": "not_found", "certificates": [], "registrations": []})
+    assert p["status"] == "not_found" and p["owner"] is None

@@ -125,6 +125,7 @@ def parse_street_input(address: str) -> tuple[int | None, str | None, str | None
     """'100-110 W Grand Blvd Apt 2, Detroit MI' -> (100, 'W', 'GRAND', 'BLVD')."""
     a = address.upper().split(",")[0]
     a = re.sub(r"\b(APT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a).strip()
+    a = re.sub(r"\s\d{5}-\d{4}$", "", a)  # ZIP+4, e.g. 48221-1234
     a = re.sub(r"^(\d+)\s*-\s*\d+[A-Z]?\b", r"\1", a)  # range '100-110 Main' -> 100
     a = re.sub(r"^(\d+)\s+\d+/\d+\b", r"\1", a)        # fraction '123 1/2 Main' -> 123
     a = re.sub(r"^(\d+)[A-Z]\b", r"\1", a)                # letter '100A Main' -> 100
@@ -235,6 +236,11 @@ def lookup_rental(address: str) -> dict:
     near = sorted({r.get("address") for r in certs + regs if r.get("address")}
                   - {r.get("address") for r in exact(certs) + exact(regs)})
     certs, regs = exact(certs), exact(regs)
+    identities = {_record_parts(r) for r in certs + regs}
+    if len(identities) > 1:  # '35 Park' typed, city has 35 Park St AND 35 Park Ave: never pick one
+        near = sorted({r.get("address") for r in certs + regs if r.get("address")} | set(near))
+        certs, regs = [], []
+        result["ambiguous"] = True
     today = _today()
     valid = [c for c in certs if (_days_left(c, today) is None or _days_left(c, today) >= 0)]
     expired = [c for c in certs if c not in valid]
@@ -327,8 +333,11 @@ def lookup_property(lookup: dict) -> dict:
             if number is None or not street:
                 return out
             hits = _arcgis(PARCEL_LAYER, f"street_number = '{number}' AND street_name LIKE '{_sql(street.split()[0])}%'",
-                           "parcel_id,street_name")
-            hits = [h for h in hits if street_key(h.get("street_name", "")) == street]
+                           "parcel_id,street_prefix,street_name")
+            _, want_prefix, _, _ = parse_street_input(lookup.get("input", ""))
+            hits = [h for h in hits if street_key(h.get("street_name", "")) == street
+                    and (want_prefix is None or not h.get("street_prefix")
+                         or DIR_CANON.get(str(h["street_prefix"]).upper().strip(". ")) == want_prefix)]
             if len(hits) != 1:
                 return out
             parcel_id = hits[0]["parcel_id"]
