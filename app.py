@@ -68,6 +68,19 @@ st.markdown(
 .chip:hover {background: rgba(99,102,241,.3);}
 .section-label {font-size: .8rem; font-weight: 600; opacity: .65; text-transform: uppercase;
                 letter-spacing: .04em; margin: 1rem 0 .2rem 0;}
+
+/* Camera polish: no heading anchor icons, no Deploy button. */
+[data-testid="stHeaderActionElements"], [data-testid="stAppDeployButton"] {display: none !important;}
+/* Primary action in indigo: red is reserved for "not certified". */
+[data-testid="stFormSubmitButton"] button {background: #6366F1 !important; border-color: #6366F1 !important;
+                                           color: #fff !important;}
+[data-testid="stFormSubmitButton"] button:hover {background: #4F46E5 !important; border-color: #4F46E5 !important;}
+
+@media (max-width: 640px) {
+  .hero h1 {font-size: 1.75rem;}
+  .tracker {grid-template-columns: repeat(2, 1fr);}
+  .verdict .head {font-size: 1.2rem;}
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -239,6 +252,10 @@ if run:
     # Step 1: city data first, so the renter sees their status in seconds, not after the research.
     with st.spinner("Checking the City of Detroit's live rental lists..."):
         quick = lookup_rental(address)
+    if quick.get("status") == "error" and str(quick.get("detail", "")).startswith("Could not read"):
+        # Input problem, not a data problem: ask for a fix instead of spending ~40s of research.
+        verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
+        st.stop()
     verdict_slot.markdown(verdict_card(quick), unsafe_allow_html=True)
     others = quick.get("other_streets_same_number") or []
     if others:
