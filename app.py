@@ -155,8 +155,13 @@ def source_chips(body: str) -> str:
         if u in seen:
             continue
         seen.add(u)
-        parsed = urlparse(u)
-        host = parsed.netloc.removeprefix("www.")
+        try:
+            parsed = urlparse(u)
+            host = (parsed.hostname or "").removeprefix("www.")
+        except ValueError:  # malformed URL from the model (e.g. "https://[broken"): skip the chip
+            continue
+        if not host:
+            continue
         segs = [x.split("::")[-1] for x in parsed.path.split("/") if x]
         segs = [x for x in segs if x.lower() not in {"about", "index.html", "node", "b", "form", "term", "taxonomy"}
                 and not x.isdigit() and not re.fullmatch(r"[0-9a-f]{16,}", x)]
@@ -165,7 +170,7 @@ def source_chips(body: str) -> str:
         label = f"{host} · {page}" if page and not page.isdigit() else host
         chips.append(f'<a class="chip" href="{html.escape(u)}" target="_blank" title="{html.escape(u)}">'
                      f"{html.escape(label)}</a>")
-    return f'<div class="chips">{"".join(chips)}</div>', len(seen)
+    return f'<div class="chips">{"".join(chips)}</div>', len(chips)
 
 
 # ---------------------------------------------------------------- sidebar
