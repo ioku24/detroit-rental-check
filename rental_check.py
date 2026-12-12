@@ -68,6 +68,7 @@ NUM_WORDS = {
     "SEVENTH": "7TH", "EIGHTH": "8TH", "NINTH": "9TH", "TENTH": "10TH", "ELEVENTH": "11TH", "TWELFTH": "12TH",
 }
 WORD_FOR = {v: k for k, v in NUM_WORDS.items()}
+CITY_STATE = {"DETROIT", "MI", "MICH", "MICHIGAN"}
 
 
 def street_key(name: str) -> str:
@@ -84,7 +85,11 @@ def parse_address(address: str) -> tuple[int | None, str | None]:
     tokens = a.split()
     if not tokens or not tokens[0].isdigit():
         return None, None
-    key = street_key(" ".join(tokens[1:]))
+    street_tokens = tokens[1:]
+    # "17189 Wisconsin St Detroit MI 48221": drop trailing city/state/ZIP, keep at least one street word.
+    while len(street_tokens) > 1 and (street_tokens[-1] in CITY_STATE or re.fullmatch(r"\d{5}", street_tokens[-1])):
+        street_tokens.pop()
+    key = street_key(" ".join(street_tokens))
     return int(tokens[0]), (key or None)
 
 
@@ -139,7 +144,8 @@ def lookup_rental(address: str) -> dict:
     # The query is a broad prefix match ('GRAND%' also hits Grand River, Grandville...).
     # Only exact street-name matches decide the status; the rest are reported as near misses.
     exact = lambda rows: [r for r in rows if street_key(r.get("street_name", "")) == street]
-    near = sorted({r.get("address") for r in certs + regs} - {r.get("address") for r in exact(certs) + exact(regs)})
+    near = sorted({r.get("address") for r in certs + regs if r.get("address")}
+                  - {r.get("address") for r in exact(certs) + exact(regs)})
     certs, regs = exact(certs), exact(regs)
     if near:
         result["other_streets_same_number"] = near
@@ -203,7 +209,7 @@ TOOLS = [
 def run_tool(client: TavilyClient, name: str, args: dict) -> dict:
     """Execute one Tavily call. Results are trimmed to keep Claude's context small."""
     if name == "tavily_search":
-        kwargs: dict = {"query": args["query"], "search_depth": "advanced", "max_results": 5}
+        kwargs: dict = {"query": args["query"], "search_depth": "advanced", "max_results": 5, "timeout": 30}
         if args.get("time_range"):
             kwargs["time_range"] = args["time_range"]
         if args.get("include_domains"):
@@ -216,7 +222,7 @@ def run_tool(client: TavilyClient, name: str, args: dict) -> dict:
     if name == "tavily_extract":
         urls = args["urls"]
         urls = [urls] if isinstance(urls, str) else urls[:3]
-        res = client.extract(urls=urls)
+        res = client.extract(urls=urls, timeout=30)
         return {
             "results": [{"url": r.get("url"), "content": (r.get("raw_content") or "")[:7000]}
                         for r in res.get("results", [])],
@@ -290,7 +296,7 @@ def check_rental(
     lookup = lookup_rental(address)
     on_event("City data", STATUS_TEXT[lookup["status"]])
 
-    client = Anthropic()
+    client = Anthropic(timeout=90.0, max_retries=1)  # fail fast in a live demo, not after 10 min
     tav = TavilyClient()
     system = SYSTEM.format(today=dt.date.today().isoformat(), news=", ".join(LOCAL_NEWS))
     messages: list = [{
