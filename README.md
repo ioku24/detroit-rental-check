@@ -4,6 +4,8 @@
 
 Detroit Rental Check looks up an address in the City of Detroit's live rental data, then uses Tavily to pull today's renter rules and help resources from detroitmi.gov and local news. Claude reads all of it and writes a plain-English answer: what the result means for this renter, three next steps, caveats, and a source link for every claim. Built for the Claude Detroit Build Day (Tavily x Claude), track **City Hall Decoded**.
 
+**Try it live:** https://detroit-rental-check-bmwlk7zoi2bstyragtd9bg.streamlit.app/
+
 **See real runs:** [not certified](docs/example-not-certified.md) · [certified](docs/example-certified.md) (live city data + 8 Tavily calls + Claude's cited answer, 48s).
 
 ## The problem in Detroit
@@ -39,7 +41,7 @@ Address in, status card out:
 | ❌ Registered, not certified | On the city's rental registration list, no active certificate found |
 | ❌ Not found | No match on either list (not proof of anything, see limitations) |
 
-Then the answer: **what it means for you**, **your next 3 steps** (each with a link or phone number), **watch out** caveats, and **sources**. A live log shows every city-data query and every Tavily call as it happens.
+Then **who owns the home** (from City of Detroit parcel records: owner, whether they are out of state, how many other Detroit parcels they own and how many of those are certified, and blight tickets on this property), and the answer: **what it means for you**, **your next 3 steps** (each with a link or phone number), **watch out** caveats, a **draft message** the renter can copy (to the landlord or a complaint to the City), and **sources**. The renter can add their situation (for example "eviction notice" or "no heat") and the steps are tailored to it. A live log shows every city-data query and every Tavily call as it happens.
 
 ## How it works
 
@@ -47,6 +49,9 @@ Then the answer: **what it means for you**, **your next 3 steps** (each with a l
 Renter's address
    |
    +-- 1. City open data   lookup_rental()  -> ArcGIS: active certificates + rental registrations
+   |
+   +-- 1b. Property facts  lookup_property() -> ArcGIS: parcel owner, owner's other parcels + their
+   |                                            certificates, blight tickets (best effort, 10s limit)
    |
    +-- 2. Claude tool-use loop  check_rental()  -> anthropic messages.create()
    |        Claude decides what it still needs and calls:
@@ -67,6 +72,9 @@ Renter's address
 | Tavily search | `rental_check.py: run_tool()` -> `TavilyClient.search()` | `tavily_search`: detroitmi.gov-scoped first, then local news domains |
 | Tavily extract | `rental_check.py: run_tool()` -> `TavilyClient.extract()` | `tavily_extract`: full text of official pages, not snippets |
 | Claude | `rental_check.py: check_rental()` -> `anthropic.Anthropic().messages.create()` | Tool-use loop: Claude chooses the Tavily queries, reconciles sources, writes the cited answer |
+| Property facts | `rental_check.py: lookup_property()` | Parcel owner (`parcel_file_current`), the owner's other parcels joined to `bseed_building_rental_compliance_public_view`, and `blight_tickets` for the parcel. Owner names on old tickets are never requested |
+| Renter's situation + draft message | `rental_check.py: check_rental(situation=...)` | The situation goes into Claude's prompt; the answer ends with a copyable `## Draft message` |
+| Tests | `tests/` (pytest, `uv run pytest`) | Mocked city data, Claude and Tavily: address matching, expired certificates, property facts, privacy, timeouts |
 | Visible proof | `app.py` live log | Shows every city query, Tavily search, Tavily extract, and Claude step |
 
 - **Model:** `claude-sonnet-5-5` by default; switch to Opus with `--model claude-opus-5-5`.
@@ -94,7 +102,9 @@ Command line:
 
 ```bash
 uv run rental_check.py "17189 Wisconsin St"
-uv run rental_check.py --lookup-only "17189 Wisconsin St"   # city data only, no API keys needed
+uv run rental_check.py --lookup-only "17189 Wisconsin St"   # city data + property facts, no API keys needed
+uv run rental_check.py --situation "eviction notice" "12772 Griggs St"
+uv run pytest                                               # tests, no network or keys
 ```
 
 ## Discovery and how we chose this
@@ -114,6 +124,7 @@ Also rejected: water shutoffs (main help program closed to new applicants) and a
 
 ## Limitations and responsible use
 
+- **Owner facts are tax records.** The owner shown is the taxpayer on the City's parcel file; it can be an LLC or a management company. Blight tickets load best-effort (the City's ticket service is sometimes slow; then they show as unknown). Code-violation history is not shown: the City's inspections dataset has not been updated since 2024.
 - **Not legal advice.** This is a starting point; contact legal aid or BSEED to act on it.
 - **"Not found" is not proof** a home is uncertified. Address formats differ between datasets.
 - **Data lag:** city data updates on its own schedule; the app shows the dataset's last-updated time.

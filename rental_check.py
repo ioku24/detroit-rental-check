@@ -23,6 +23,7 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 import anthropic
@@ -40,6 +41,10 @@ CERT_LAYER = f"{ARCGIS}/bseed_active_residential_compliance_certificates/Feature
 REG_LAYER = f"{ARCGIS}/bseed_rental_registrations/FeatureServer/0"
 CERT_PAGE = "https://data.detroitmi.gov/datasets/detroitmi::active-residential-certificates-of-compliance/about"
 REG_PAGE = "https://data.detroitmi.gov/datasets/detroitmi::rental-registrations/about"
+PARCEL_LAYER = f"{ARCGIS}/parcel_file_current/FeatureServer/0"
+BLIGHT_LAYER = f"{ARCGIS}/blight_tickets/FeatureServer/0"
+COMPLIANCE_VIEW = f"{ARCGIS}/bseed_building_rental_compliance_public_view/FeatureServer/0"
+PROPERTY_TIMEOUT = 10  # seconds per call; property facts are best-effort and never block the answer
 
 DIR_CANON = {"N": "N", "NORTH": "N", "S": "S", "SOUTH": "S", "E": "E", "EAST": "E", "W": "W", "WEST": "W"}
 LOCAL_NEWS = [
@@ -203,10 +208,10 @@ def lookup_rental(address: str) -> dict:
     try:
         certs = _query(CERT_LAYER, number, street,
                        "address,street_prefix,street_name,street_type,issued_date,expired_date,num_days_until_expired,"
-                       "neighborhood,council_district,record_id")
+                       "neighborhood,council_district,record_id,parcel_id")
         regs = _query(REG_LAYER, number, street,
                       "address,street_prefix,street_name,street_type,issued_date,registration_type,neighborhood,"
-                      "council_district,record_id")
+                      "council_district,record_id,parcel_id")
     except Exception as exc:  # network / ArcGIS error: keep going without city data
         result.update(status="error", detail=f"City data lookup failed: {exc}")
         return result
@@ -241,6 +246,105 @@ def lookup_rental(address: str) -> dict:
     else:
         result["status"] = "not_found"
     return result
+
+
+# ---------------------------------------------------------------- 1b. Property facts (owner, blight)
+
+def _arcgis(layer: str, where: str, fields: str, **extra) -> list[dict]:
+    r = requests.get(f"{layer}/query", params={"where": where, "outFields": fields, "f": "json", **extra},
+                     timeout=PROPERTY_TIMEOUT)
+    r.raise_for_status()
+    data = r.json()
+    if "error" in data:
+        raise RuntimeError(data["error"])
+    return [f["attributes"] for f in data.get("features", [])]
+
+
+def _sql(value: str) -> str:
+    return str(value).replace("'", "''")
+
+
+def _owner_portfolio(owner: str) -> dict:
+    """How many Detroit parcels this taxpayer owns, and how many are registered / certified today."""
+    parcels = [r["parcel_id"] for r in _arcgis(PARCEL_LAYER, f"taxpayer_1 = '{_sql(owner)}'", "parcel_id",
+                                               resultRecordCount=200) if r.get("parcel_id")]
+    registered = certified = 0
+    today = dt.date.today().isoformat()
+    for i in range(0, len(parcels), 100):
+        ids = ",".join(f"'{_sql(p)}'" for p in parcels[i:i + 100])
+        for row in _arcgis(COMPLIANCE_VIEW, f"parcel_id IN ({ids})",
+                           "parcel_id,current_reg_record,current_cofc_expired_date"):
+            registered += bool(row.get("current_reg_record"))
+            certified += bool(row.get("current_cofc_expired_date")) and str(row["current_cofc_expired_date"])[:10] >= today
+    return {"owner_property_count": len(parcels), "owner_property_count_capped": len(parcels) >= 200,
+            "owner_registered_count": registered, "owner_certified_count": certified}
+
+
+def _blight(parcel_id: str) -> dict:
+    """Blight tickets on this parcel. Owner-name fields are never requested (privacy)."""
+    rows = _arcgis(BLIGHT_LAYER, f"parcel_id = '{_sql(parcel_id)}'",
+                   "ticket_number,ticket_issued_date,ordinance_description,amt_fine,amt_balance_due,payment_status")
+    rows.sort(key=lambda r: str(r.get("ticket_issued_date") or ""), reverse=True)
+    cutoff = (dt.date.today() - dt.timedelta(days=5 * 365)).isoformat()
+    shown = [r for r in rows if str(r.get("ticket_issued_date") or "")[:10] >= cutoff or (r.get("amt_balance_due") or 0) > 0]
+    return {
+        "blight_total": len(rows),
+        "blight_open": sum(1 for r in rows if (r.get("amt_balance_due") or 0) > 0),
+        "blight_tickets": [{
+            "ticket": r.get("ticket_number"), "violation": r.get("ordinance_description"),
+            "issued": str(r.get("ticket_issued_date") or "")[:10], "status": r.get("payment_status"),
+            "fine": r.get("amt_fine"), "amount_due": r.get("amt_balance_due"),
+        } for r in shown[:5]],
+    }
+
+
+def lookup_property(lookup: dict) -> dict:
+    """Owner, the owner's other Detroit rentals, and blight tickets for the parcel behind a lookup_rental() result.
+
+    Best effort: every city call has a short timeout; a failed part comes back as None with a note, never an error.
+    """
+    out: dict = {"status": "not_found", "parcel_id": None, "owner": None, "owner_property_count": None,
+                 "owner_registered_count": None, "owner_certified_count": None, "blight_open": None,
+                 "blight_tickets": [], "violations_open": None, "violations": [],
+                 "sources": [PARCEL_LAYER, COMPLIANCE_VIEW, BLIGHT_LAYER], "notes": []}
+    rows = (lookup.get("certificates") or []) + (lookup.get("expired_certificates") or []) + (lookup.get("registrations") or [])
+    parcel_id = next((r.get("parcel_id") for r in rows if r.get("parcel_id")), None)
+    try:
+        if parcel_id is None:  # not on the rental lists: find the parcel by street number + name
+            number, _, street, _ = parse_street_input(lookup.get("input", ""))
+            if number is None or not street:
+                return out
+            hits = _arcgis(PARCEL_LAYER, f"street_number = '{number}' AND street_name LIKE '{_sql(street.split()[0])}%'",
+                           "parcel_id,street_name")
+            hits = [h for h in hits if street_key(h.get("street_name", "")) == street]
+            if len(hits) != 1:
+                return out
+            parcel_id = hits[0]["parcel_id"]
+        out["parcel_id"] = parcel_id
+        parcel = _arcgis(PARCEL_LAYER, f"parcel_id = '{_sql(parcel_id)}'",
+                         "taxpayer_1,taxpayer_city,taxpayer_state,sale_date,amt_sale_price,year_built")
+    except Exception as exc:
+        out.update(status="error", detail=f"Parcel lookup failed: {exc}")
+        return out
+    if not parcel:
+        return out
+    p = parcel[0]
+    owner = (p.get("taxpayer_1") or "").strip() or None
+    out.update(status="ok", owner=owner, owner_city=p.get("taxpayer_city"), owner_state=p.get("taxpayer_state"),
+               owner_out_of_state=bool(p.get("taxpayer_state")) and p.get("taxpayer_state") != "MI",
+               sale_date=p.get("sale_date"), sale_price=p.get("amt_sale_price"), year_built=p.get("year_built"))
+    with ThreadPoolExecutor(2) as pool:
+        jobs = {"blight tickets": pool.submit(_blight, parcel_id)}
+        if owner:
+            jobs["owner's other properties"] = pool.submit(_owner_portfolio, owner)
+        for name, job in jobs.items():
+            try:
+                out.update(job.result())
+            except Exception as exc:  # timeout or city API error: say so, keep going
+                out["notes"].append(f"Could not load {name} from city data ({type(exc).__name__}).")
+    out["notes"].append("Code-violation history is not included: the city's inspections dataset has not been "
+                        "updated since 2024.")
+    return out
 
 
 STATUS_TEXT = {
@@ -348,6 +452,10 @@ that appear in the lookup or tool results. Never invent them.
 - If the lookup lists other_streets_same_number, mention them once in case the renter meant one of those \
 streets, but base the status only on the exact match.
 - Write for a stressed renter: short sentences, plain words, no legal jargon. This is not legal advice.
+- Property facts (owner, the owner's other properties, blight tickets) come from City of Detroit data in the \
+lookup: use them where they help the renter, cite the dataset URL given in property.sources, and do not \
+speculate about the owner beyond those facts. If a part could not be loaded, say it is unknown.
+- If the renter described their situation, tailor the steps to it.
 
 Answer in this exact markdown structure:
 ## What this means for you
@@ -356,6 +464,9 @@ Answer in this exact markdown structure:
 1. ... (each step: what to do + link or phone, with source)
 ## Watch out
 (1-3 bullets: caveats, conflicting/stale info, retaliation protections if relevant)
+## Draft message
+(a short message the renter can copy: to the landlord, or a complaint to the City, whichever fits the status \
+and situation best; plain and polite, no legal threats, with [brackets] for details the renter must fill in)
 ## Sources
 (bulleted list of every URL you used)"""
 
@@ -366,13 +477,25 @@ def check_rental(
     model: str = DEFAULT_MODEL,
     max_turns: int = 8,
     on_event: EventFn = _noop,
+    situation: str = "",
 ) -> dict:
-    """Full pipeline: city lookup -> Claude-driven Tavily research -> cited answer."""
+    """Full pipeline: city lookup -> property facts -> Claude-driven Tavily research -> cited answer.
+
+    situation: optional free text from the renter (e.g. "eviction notice", "no heat").
+    """
     started = time.time()
 
     on_event("City data", f"Checking Detroit's live rental lists for '{address}'")
     lookup = lookup_rental(address)
     on_event("City data", STATUS_TEXT[lookup["status"]])
+    on_event("Property data", "Looking up the owner, their other Detroit properties and blight tickets")
+    prop = lookup_property(lookup)
+    if prop["status"] == "ok":
+        on_event("Property data", f"Owner on city records: {prop.get('owner') or 'unknown'}"
+                 + (f" · owns {prop['owner_property_count']} Detroit parcels" if prop.get("owner_property_count") else "")
+                 + (f" · {prop['blight_open']} unpaid blight tickets" if prop.get("blight_open") is not None else ""))
+    else:
+        on_event("Property data", "No parcel record found for this address")
 
     client = Anthropic(timeout=90.0, max_retries=1)  # fail fast in a live demo, not after 10 min
     tav = TavilyClient()
@@ -382,7 +505,9 @@ def check_rental(
         "content": (
             f"Renter's address: {address}\n\n"
             f"City of Detroit open-data lookup (live):\n{json.dumps(lookup, indent=2, default=str)}\n\n"
-            f"Status summary: {STATUS_TEXT[lookup['status']]}"
+            f"Status summary: {STATUS_TEXT[lookup['status']]}\n\n"
+            f"City of Detroit property facts (live):\n{json.dumps(prop, indent=2, default=str)}\n\n"
+            f"Renter's situation: {situation.strip() or '(not given)'}"
         ),
     }]
 
@@ -426,6 +551,8 @@ def check_rental(
     on_event("Done", f"{tool_calls} Tavily calls · {time.time() - started:.0f}s · {model}")
     return {
         "lookup": lookup,
+        "property": prop,
+        "situation": situation,
         "status_text": STATUS_TEXT[lookup["status"]],
         "answer": answer,
         "tool_calls": tool_calls,
@@ -438,15 +565,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Detroit Rental Check (Claude + Tavily)")
     parser.add_argument("address")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--situation", default="", help='e.g. "eviction notice" or "no heat"')
     parser.add_argument("--lookup-only", action="store_true", help="Only query city data (no API keys needed).")
     args = parser.parse_args()
     load_dotenv(find_dotenv())
 
     if args.lookup_only:
-        print(json.dumps(lookup_rental(args.address), indent=2, default=str))
+        lookup = lookup_rental(args.address)
+        print(json.dumps({"lookup": lookup, "property": lookup_property(lookup)}, indent=2, default=str))
         return
     try:
-        res = check_rental(args.address, model=args.model,
+        res = check_rental(args.address, model=args.model, situation=args.situation,
                            on_event=lambda k, d: print(f"→ {k}: {d}", file=sys.stderr))
     except Exception as exc:
         msg = explain(exc)
