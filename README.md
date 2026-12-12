@@ -4,7 +4,7 @@
 
 Detroit Rental Check looks up an address in the City of Detroit's live rental data, then uses Tavily to pull today's renter rules and help resources from detroitmi.gov and local news. Claude reads all of it and writes a plain-English answer: what the result means for this renter, three next steps, caveats, and a source link for every claim. Built for the Claude Detroit Build Day (Tavily x Claude), track **City Hall Decoded**.
 
-**See a real run:** [docs/example-not-certified.md](docs/example-not-certified.md) (live city data + 8 Tavily calls + Claude's cited answer, 48s).
+**See real runs:** [not certified](docs/example-not-certified.md) · [certified](docs/example-certified.md) (live city data + 8 Tavily calls + Claude's cited answer, 48s).
 
 ## The problem in Detroit
 
