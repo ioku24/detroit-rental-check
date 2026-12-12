@@ -40,6 +40,7 @@ Address in, status card out:
 | ⚠️ Expiring | Certificate expires in under 60 days |
 | ❌ Registered, not certified | On the city's rental registration list, no active certificate found |
 | ❌ Not found | No match on either list (not proof of anything, see limitations) |
+| ❓ Which unit? | The building has separate certificates per unit and no unit was given: the app asks for it instead of guessing |
 
 Then **who owns the home** (from City of Detroit parcel records: owner, whether they are out of state, how many other Detroit parcels they own and how many of those are certified, and blight tickets on this property), and the answer: **what it means for you**, **your next 3 steps** (each with a link or phone number), **watch out** caveats, a **draft message** the renter can copy (to the landlord or a complaint to the City), and **sources**. The renter can add their situation (for example "eviction notice" or "no heat") and the steps are tailored to it. A live log shows every city-data query and every Tavily call as it happens.
 
@@ -74,7 +75,7 @@ Renter's address
 | Claude | `rental_check.py: check_rental()` -> `anthropic.Anthropic().messages.create()` | Tool-use loop: Claude chooses the Tavily queries, reconciles sources, writes the cited answer |
 | Property facts | `rental_check.py: lookup_property()` | Parcel owner (`parcel_file_current`), the owner's other parcels joined to `bseed_building_rental_compliance_public_view`, and `blight_tickets` for the parcel. Owner names on old tickets are never requested |
 | Renter's situation + draft message | `rental_check.py: check_rental(situation=...)` | The situation goes into Claude's prompt; the answer ends with a copyable `## Draft message` |
-| Tests | `tests/` (pytest, `uv run pytest`) | Mocked city data, Claude and Tavily: address matching, expired certificates, property facts, privacy, timeouts |
+| Tests | `tests/` (pytest, `uv run pytest`) | 60 tests with mocked city data, Claude and Tavily: street matching (direction, type, spelled numbers, units), expired certificates, property facts, privacy, timeouts, time zone. Each bug fix has a test that failed before it |
 | Visible proof | `app.py` live log | Shows every city query, Tavily search, Tavily extract, and Claude step |
 
 - **Model:** `claude-sonnet-5-5` by default; switch to Opus with `--model claude-opus-5-5`.
@@ -127,6 +128,7 @@ Also rejected: water shutoffs (main help program closed to new applicants) and a
 - **Owner facts are tax records.** The owner shown is the taxpayer on the City's parcel file; it can be an LLC or a management company. Blight tickets load best-effort (the City's ticket service is sometimes slow; then they show as unknown). Code-violation history is not shown: the City's inspections dataset has not been updated since 2024.
 - **Not legal advice.** This is a starting point; contact legal aid or BSEED to act on it.
 - **"Not found" is not proof** a home is uncertified. Address formats differ between datasets.
+- **Certificates are per unit.** Type your unit ("Apt 23", "#23", "Unit 23") for apartment buildings; only that unit's records count. A house-number range ("100-110 Main") is not guessed: the app asks for one address. Rare city address formats with two house numbers (e.g. "522 534 Watson") can miss.
 - **Data lag:** city data updates on its own schedule; the app shows the dataset's last-updated time.
 - **Matching is by street number plus exact street name** (direction and suffix ignored, so "W. Grand Blvd" = "Grand"). A home with the same number on a similar street (e.g. 35 Grand River Ave vs 35 W Grand Blvd) is listed as a near miss, never counted as a match. Number words and digits are treated alike ("Seven Mile" = "7 Mile", "Second" = "2nd"), because the city data uses both. Unit numbers and unusual spellings can still miss; the app shows the matched address it used.
 - Rent escrow status is contested across sources; Claude is instructed to say so rather than pick silently.

@@ -45,9 +45,14 @@ CERTS = [
 CERTS[-1]["address"] = None
 CERTS += [row(4535, "Cadieux", type_="Rd", address=a) for a in (
     "4535 Cadieux Rd, Apt 15", "4535 Cadieux Rd, Apt 46", "4535 CADIEUX APT 48/216", "4535 CADIEUX UNIT 38/206")]
+CERTS += [row(1454, "Townsend", prefix="N", type_="St", address="1454 Townsend St, Apt 302"),
+          row(1535, "Cherboneau", type_="Pl", address="1535 CHERBONEAU PL BLDG B #22"),
+          row(13012, "Chandler Park", type_="Dr"), row(2064, "Hyde Park", type_="Rd")]
 CERTS += [row(16233, "Joy", type_="Rd", address="16233 Joy Rd, #B"),
           row(2500, "25th", type_="St"), row(900, "Twenty-Second", type_="St")]
 REGS = [
+    row(1454, "Townsend", type_="St", address="1454 Townsend St, Apt 101"),
+    row(1535, "Cherboneau", type_="Pl", address="1535 Cherboneau Pl"),
     row(4535, "Cadieux", type_="Rd", address="4535 Cadieux Rd"),
     row(4535, "Cadieux", type_="Rd", address="4535 Cadieux Rd, Apt 23"),
     row(4535, "Cadieux", type_="Rd", address="4535 Cadieux Rd, Apt 46"),
@@ -219,3 +224,14 @@ def test_negative_control(address):
 def test_unparseable_input():
     res = rc.lookup_rental("Wisconsin St")
     assert res["status"] == "error" and res["detail"].startswith("Could not read")
+
+
+# ---- found by the live stress test on real city rows
+@pytest.mark.parametrize("address", [
+    "1454 Townsend St, Apt 302",        # cert row has direction N, registration row has none: not two streets
+    "1535 CHERBONEAU PL BLDG B #22",    # 'BLDG B' is not part of the street name
+    "13012 Chandler Park Dr",           # street name ends in 'Park' and the city gives type 'Dr'
+    "2064 Hyde Park Rd",
+])
+def test_real_formats(address):
+    assert status(address) == "certified"

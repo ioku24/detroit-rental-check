@@ -166,7 +166,8 @@ def street_key(name: str) -> str:
 def parse_street_input(address: str) -> tuple[int | None, str | None, str | None, str | None]:
     """'100-110 W Grand Blvd Apt 2, Detroit MI' -> (100, 'W', 'GRAND', 'BLVD')."""
     a = address.upper().split(",")[0]
-    a = re.sub(r"\b(APT|APARTMENT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a).strip()
+    a = re.sub(r"\b(APT|APARTMENT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a)
+    a = re.sub(r"\bBLDG\b\.?\s*([A-Z0-9-]{1,3}\b)?", " ", a).strip()  # '1535 CHERBONEAU PL BLDG B #22'
     a = re.sub(r"\s\d{5}-\d{4}$", "", a)  # ZIP+4, e.g. 48221-1234
     a = re.sub(r"^(\d+)\s+\d+/\d+\b", r"\1", a)        # fraction '123 1/2 Main' -> 123
     a = re.sub(r"^(\d+)[A-Z]\b", r"\1", a)                # letter '100A Main' -> 100
@@ -210,9 +211,16 @@ def parse_address(address: str) -> tuple[int | None, str | None]:
 
 def _record_parts(rec: dict) -> tuple[str | None, str, str | None]:
     """City row -> (direction, name, type), preferring the structured street_prefix/street_type fields."""
-    prefix, name, typ = split_street(_tokens(rec.get("street_name")))
     p = DIR_CANON.get((rec.get("street_prefix") or "").upper().strip(". "))
     t = TYPE_CANON.get((rec.get("street_type") or "").upper().strip(". "))
+    tokens = _tokens(rec.get("street_name"))
+    if t:  # type given separately: don't take a type word off the name ('Chandler Park' + 'Dr')
+        prefix = None
+        if len(tokens) > 1 and tokens[0] in DIR_CANON and not p:
+            prefix = DIR_CANON[tokens.pop(0)]
+        name, typ = " ".join(_numberize(tokens)), None
+    else:
+        prefix, name, typ = split_street(tokens)
     return p or prefix, name, t or typ
 
 
@@ -301,7 +309,8 @@ def lookup_rental(address: str) -> dict:
                   - {r.get("address") for r in exact(certs) + exact(regs)})
     certs, regs = exact(certs), exact(regs)
     identities = {_record_parts(r) for r in certs + regs}
-    if len(identities) > 1:  # '35 Park' typed, city has 35 Park St AND 35 Park Ave: never pick one
+    clash = lambda a, b: (a[0] and b[0] and a[0] != b[0]) or (a[2] and b[2] and a[2] != b[2])
+    if any(clash(a, b) for a in identities for b in identities):  # '35 Park' typed, city has 35 Park St AND 35 Park Ave: never pick one
         near = sorted({r.get("address") for r in certs + regs if r.get("address")} | set(near))
         certs, regs = [], []
         result["ambiguous"] = True
