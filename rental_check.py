@@ -466,7 +466,8 @@ property-management company sites.
 - Rent escrow: never tell the renter to stop paying or withhold rent. Mention the city's rent escrow program \
 only as "confirm its current status before relying on it", with the source and that source's date. If sources \
 conflict, or none confirms the program is operating today, say so explicitly under "Watch out".
-- Keep the next steps in this order unless the status makes one irrelevant: (1) file a complaint / request an \
+- Unless the renter's situation (if given below) calls for a different first step, keep the next steps in this \
+order, skipping one only if the status makes it irrelevant: (1) file a complaint / request an \
 inspection with the City, (2) get free legal help (first if the renter mentions an eviction notice or court \
 date), (3) rent escrow, with the caveat above.
 - A "not found" lookup is not final proof: address formats differ and data can lag. Say that.
@@ -490,6 +491,15 @@ Answer in this exact markdown structure:
 and situation best; plain and polite, no legal threats, with [brackets] for details the renter must fill in)
 ## Sources
 (bulleted list of every URL you used)"""
+
+
+SITUATION_RULE = """
+
+The renter's situation is: {situation}
+Your FIRST search must target this situation in Detroit. Examples: no heat or repairs -> Detroit/Michigan heat \
+requirements, no-heat emergency complaint, BSEED property maintenance complaint; eviction notice -> 36th District \
+Court, Right to Counsel, eviction defense; a rent question -> rent escrow status and rent withholding rules. \
+Step 1 of "Your next 3 steps" must address this situation directly."""
 
 
 def check_rental(
@@ -521,6 +531,8 @@ def check_rental(
     client = Anthropic(timeout=90.0, max_retries=1)  # fail fast in a live demo, not after 10 min
     tav = TavilyClient()
     system = SYSTEM.format(today=_today().isoformat(), news=", ".join(LOCAL_NEWS))
+    if situation.strip():
+        system += SITUATION_RULE.format(situation=situation.strip()[:300])
     messages: list = [{
         "role": "user",
         "content": (

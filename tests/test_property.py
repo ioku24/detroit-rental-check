@@ -162,3 +162,17 @@ def test_search_excludes_property_management_sites():
 def test_prompt_has_escrow_and_source_rules():
     assert "never tell the renter to stop paying or withhold rent" in rc.SYSTEM
     assert "Never cite landlord or property-management company sites" in rc.SYSTEM
+
+
+def test_situation_steers_first_search(monkeypatch):
+    fake = FakeMessages()
+    monkeypatch.setattr(rc, "Anthropic", lambda **kw: SimpleNamespace(messages=fake))
+    monkeypatch.setattr(rc, "TavilyClient", lambda: None)
+    monkeypatch.setattr(rc, "lookup_rental", lambda a: dict(LOOKUP))
+    rc.check_rental("17189 Wisconsin St", situation="No heat / repairs")
+    assert "The renter's situation is: No heat / repairs" in fake.seen[0]["system"]
+    assert "Your FIRST search must target this situation" in fake.seen[0]["system"]
+    fake2 = FakeMessages()
+    monkeypatch.setattr(rc, "Anthropic", lambda **kw: SimpleNamespace(messages=fake2))
+    rc.check_rental("17189 Wisconsin St")
+    assert "FIRST search must target" not in fake2.seen[0]["system"]
