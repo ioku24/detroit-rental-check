@@ -56,24 +56,34 @@ def _noop(kind: str, detail: str) -> None:
 
 # ---------------------------------------------------------------- 1. City data
 
+SUFFIXES = {"ST", "STREET", "AVE", "AV", "AVENUE", "BLVD", "BOULEVARD", "RD", "ROAD", "DR", "DRIVE",
+            "CT", "COURT", "PL", "PLACE", "LN", "LANE", "PKWY", "PARKWAY", "TER", "TERRACE", "HWY", "CIR", "WAY"}
+
+
+def street_key(name: str) -> str:
+    """Normalize a street name for exact comparison: 'W. Grand Blvd' -> 'GRAND'."""
+    tokens = re.sub(r"[^A-Z0-9 ]", " ", (name or "").upper()).split()
+    return " ".join(t for t in tokens if t not in DIRECTIONS and t not in SUFFIXES)
+
+
 def parse_address(address: str) -> tuple[int | None, str | None]:
-    """'17189 Wisconsin St, Detroit MI' -> (17189, 'WISCONSIN')."""
+    """'17189 Wisconsin St, Detroit MI' -> (17189, 'WISCONSIN'); '35 Grand River Ave' -> (35, 'GRAND RIVER')."""
     a = address.upper().split(",")[0]
     a = re.sub(r"\b(APT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a)
     a = re.sub(r"[^A-Z0-9 ]", " ", a)
     tokens = a.split()
     if not tokens or not tokens[0].isdigit():
         return None, None
-    rest = [t for t in tokens[1:] if t not in DIRECTIONS]
-    return int(tokens[0]), (rest[0] if rest else None)
+    key = street_key(" ".join(tokens[1:]))
+    return int(tokens[0]), (key or None)
 
 
 def _query(layer: str, number: int, street: str, fields: str) -> list[dict]:
-    street = street.replace("'", "''")
+    first = street.split()[0].replace("'", "''")
     r = requests.get(
         f"{layer}/query",
         params={
-            "where": f"street_number = {number} AND UPPER(street_name) LIKE '{street}%'",
+            "where": f"street_number = {number} AND UPPER(street_name) LIKE '{first}%'",
             "outFields": fields,
             "f": "json",
         },
@@ -107,21 +117,29 @@ def lookup_rental(address: str) -> dict:
         return result
     try:
         certs = _query(CERT_LAYER, number, street,
-                       "address,issued_date,expired_date,num_days_until_expired,neighborhood,council_district,record_id")
+                       "address,street_name,issued_date,expired_date,num_days_until_expired,neighborhood,council_district,record_id")
         regs = _query(REG_LAYER, number, street,
-                      "address,issued_date,registration_type,neighborhood,council_district,record_id")
+                      "address,street_name,issued_date,registration_type,neighborhood,council_district,record_id")
     except Exception as exc:  # network / ArcGIS error: keep going without city data
         result.update(status="error", detail=f"City data lookup failed: {exc}")
         return result
 
+    # The query is a broad prefix match ('GRAND%' also hits Grand River, Grandville...).
+    # Only exact street-name matches decide the status; the rest are reported as near misses.
+    exact = lambda rows: [r for r in rows if street_key(r.get("street_name", "")) == street]
+    near = sorted({r.get("address") for r in certs + regs} - {r.get("address") for r in exact(certs) + exact(regs)})
+    certs, regs = exact(certs), exact(regs)
+    if near:
+        result["other_streets_same_number"] = near
     result.update(
+        matched_street=street,
         certificates=certs,
         registrations=regs,
         cert_data_updated=_last_updated(CERT_LAYER),
         reg_data_updated=_last_updated(REG_LAYER),
     )
     if certs:
-        days = min(c.get("num_days_until_expired") or 0 for c in certs)
+        days = min(c.get("num_days_until_expired") if c.get("num_days_until_expired") is not None else 9999 for c in certs)
         result["status"] = "expiring" if days < 60 else "certified"
     elif regs:
         result["status"] = "registered_only"
@@ -231,6 +249,8 @@ Rules:
 that appear in the lookup or tool results. Never invent them.
 - If sources disagree or look out of date (e.g. escrow program launch), say so plainly.
 - A "not found" lookup is not final proof: address formats differ and data can lag. Say that.
+- If the lookup lists other_streets_same_number, mention them once in case the renter meant one of those \
+streets, but base the status only on the exact match.
 - Write for a stressed renter: short sentences, plain words, no legal jargon. This is not legal advice.
 
 Answer in this exact markdown structure:
@@ -277,7 +297,7 @@ def check_rental(
         on_event("Claude", "Reasoning about what to look up next" if use_tools else "Writing the answer")
         response = client.messages.create(
             model=model,
-            max_tokens=3000,
+            max_tokens=4000,
             system=system,
             messages=messages,
             **({"tools": TOOLS} if use_tools else {}),
@@ -286,6 +306,8 @@ def check_rental(
         tool_uses = [b for b in response.content if b.type == "tool_use"]
         if not tool_uses:
             answer = "\n".join(b.text for b in response.content if b.type == "text").strip()
+            if response.stop_reason == "max_tokens":
+                answer += "\n\n_(Answer was cut off at the length limit. Run again or check the sources above.)_"
             break
 
         results = []
