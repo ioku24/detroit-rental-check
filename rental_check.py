@@ -328,7 +328,7 @@ def lookup_rental(address: str) -> dict:
         example = f"{address.split(',')[0].strip()} Apt {units[0].split('/')[0]}"
         result.update(status="multi_unit", units=units, certificates=[], expired_certificates=[], registrations=[],
                       matched_street=" ".join(x for x in (prefix, street, typ) if x),
-                      detail=f"This building has {len(units)} units with separate certificates. "
+                      detail=f"This building has {len(units)} units with separate city records. "
                              f"Add your unit number, like '{example}'.",
                       cert_data_updated=_last_updated(CERT_LAYER), reg_data_updated=_last_updated(REG_LAYER))
         return result
@@ -472,7 +472,7 @@ STATUS_TEXT = {
     "registered_only": "❌ Registered as a rental, but NO active Certificate of Compliance",
     "not_found": "❌ Not found on the city's rental lists (no registration, no certificate)",
     "expired": "❌ Certificate of Compliance EXPIRED (no active certificate)",
-    "multi_unit": "❓ Several units here have separate certificates: add your unit number",
+    "multi_unit": "❓ Several units here have separate city records: add your unit number",
     "error": "❓ Could not check city data",
 }
 

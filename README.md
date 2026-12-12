@@ -40,7 +40,7 @@ Address in, status card out:
 | ⚠️ Expiring | Certificate expires in under 60 days |
 | ❌ Registered, not certified | On the city's rental registration list, no active certificate found |
 | ❌ Not found | No match on either list (not proof of anything, see limitations) |
-| ❓ Which unit? | The building has separate certificates per unit and no unit was given: the app asks for it instead of guessing |
+| ❓ Which unit? | The building has separate city records per unit and no unit was given: the app asks for it instead of guessing |
 
 Then **who owns the home** (from City of Detroit parcel records: owner, whether they are out of state, how many other Detroit parcels they own and how many of those are certified, and blight tickets on this property), and the answer: **what it means for you**, **your next 3 steps** (each with a link or phone number), **watch out** caveats, a **draft message** the renter can copy (to the landlord or a complaint to the City), and **sources**. The renter can add their situation (for example "eviction notice" or "no heat") and the steps are tailored to it. A live log shows every city-data query and every Tavily call as it happens.
 

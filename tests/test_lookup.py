@@ -189,7 +189,8 @@ def test_units(address, want):
 def test_building_without_unit_is_multi_unit():
     res = rc.lookup_rental("4535 Cadieux Rd")
     assert res["status"] == "multi_unit"
-    assert res["detail"].startswith("This building has") and "Add your unit number" in res["detail"]
+    assert res["detail"].startswith("This building has") and "units with separate city records" in res["detail"]
+    assert "Add your unit number" in res["detail"]
     assert {"15", "46", "48/216", "38/206", "23"} <= set(res["units"])
     assert res["certificates"] == [] and res["registrations"] == []
 
