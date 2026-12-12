@@ -60,10 +60,20 @@ SUFFIXES = {"ST", "STREET", "AVE", "AV", "AVENUE", "BLVD", "BOULEVARD", "RD", "R
             "CT", "COURT", "PL", "PLACE", "LN", "LANE", "PKWY", "PARKWAY", "TER", "TERRACE", "HWY", "CIR", "WAY"}
 
 
+# City data mixes "Seven Mile" / "7 Mile", "Second" / "2nd": compare in digit form.
+NUM_WORDS = {
+    "ONE": "1", "TWO": "2", "THREE": "3", "FOUR": "4", "FIVE": "5", "SIX": "6", "SEVEN": "7",
+    "EIGHT": "8", "NINE": "9", "TEN": "10", "ELEVEN": "11", "TWELVE": "12",
+    "FIRST": "1ST", "SECOND": "2ND", "THIRD": "3RD", "FOURTH": "4TH", "FIFTH": "5TH", "SIXTH": "6TH",
+    "SEVENTH": "7TH", "EIGHTH": "8TH", "NINTH": "9TH", "TENTH": "10TH", "ELEVENTH": "11TH", "TWELFTH": "12TH",
+}
+WORD_FOR = {v: k for k, v in NUM_WORDS.items()}
+
+
 def street_key(name: str) -> str:
-    """Normalize a street name for exact comparison: 'W. Grand Blvd' -> 'GRAND'."""
+    """Normalize a street name for exact comparison: 'W. Grand Blvd' -> 'GRAND', 'Seven Mile Rd' -> '7 MILE'."""
     tokens = re.sub(r"[^A-Z0-9 ]", " ", (name or "").upper()).split()
-    return " ".join(t for t in tokens if t not in DIRECTIONS and t not in SUFFIXES)
+    return " ".join(NUM_WORDS.get(t, t) for t in tokens if t not in DIRECTIONS and t not in SUFFIXES)
 
 
 def parse_address(address: str) -> tuple[int | None, str | None]:
@@ -79,11 +89,13 @@ def parse_address(address: str) -> tuple[int | None, str | None]:
 
 
 def _query(layer: str, number: int, street: str, fields: str) -> list[dict]:
-    first = street.split()[0].replace("'", "''")
+    first = street.split()[0]
+    prefixes = {first} | ({WORD_FOR[first]} if first in WORD_FOR else set())  # '7' -> also 'SEVEN'
+    like = " OR ".join(f"UPPER(street_name) LIKE '{p}%'" for p in sorted(prefixes))
     r = requests.get(
         f"{layer}/query",
         params={
-            "where": f"street_number = {number} AND UPPER(street_name) LIKE '{first}%'",
+            "where": f"street_number = {number} AND ({like})",
             "outFields": fields,
             "f": "json",
         },
