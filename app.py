@@ -77,6 +77,17 @@ st.markdown(
 .section-label {font-size: .8rem; font-weight: 600; opacity: .65; text-transform: uppercase;
                 letter-spacing: .04em; margin: 1rem 0 .2rem 0;}
 
+/* Landing "how it works" strip (the sidebar is hidden on phones). */
+.how {display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; margin: 1.4rem 0 .4rem 0;}
+.how .h {border: 1px solid rgba(127,127,127,.35); border-radius: 12px; padding: .75rem .85rem;}
+.how .h .n {font-size: .72rem; font-weight: 600; opacity: .6; text-transform: uppercase; letter-spacing: .05em;}
+.how .h .t {font-weight: 700; margin: .15rem 0 .2rem 0;}
+.how .h .d {font-size: .86rem; opacity: .8; line-height: 1.35;}
+@media (max-width: 640px) { .how {grid-template-columns: 1fr;} }
+/* Make numbered next steps scannable. */
+.stMarkdown ol li::marker {color: #818CF8; font-weight: 700;}
+.again {display: inline-block; margin: 1rem 0 .2rem 0; font-weight: 600; color: #818CF8 !important;
+        text-decoration: none !important;}
 /* Land the auto-scroll below Streamlit's opaque 60px header. */
 #result-anchor {scroll-margin-top: 72px;}
 /* Camera polish: no heading anchor icons, no Deploy button. */
@@ -246,12 +257,14 @@ with st.sidebar:
         "4. 🧠 **Claude**: explains what it means for you, with a source for every claim"
     )
     st.divider()
-    default_idx = MODELS.index(DEFAULT_MODEL) if DEFAULT_MODEL in MODELS else 0
-    model = st.selectbox("Claude model", MODELS, index=default_idx)
+    with st.expander("Advanced"):
+        default_idx = MODELS.index(DEFAULT_MODEL) if DEFAULT_MODEL in MODELS else 0
+        model = st.selectbox("Claude model", MODELS, index=default_idx)
 
 # ---------------------------------------------------------------- hero
 st.markdown(
     """
+<div id="top"></div>
 <div class="hero">
   <h1>Is your landlord allowed to collect rent?</h1>
   <p class="lede">Detroit landlords need a city <b>Certificate of Compliance</b> (a BSEED safety inspection)
@@ -289,6 +302,21 @@ st.markdown(
 
 run = submitted or st.session_state.run_now
 st.session_state.run_now = False
+
+if not run and not st.session_state.last:
+    st.markdown(
+        """
+<div class="how">
+  <div class="h"><div class="n">Step 1 · seconds</div><div class="t">🏛️ City data</div>
+    <div class="d">We check your address against Detroit's live lists of registered and certified rentals.</div></div>
+  <div class="h"><div class="n">Step 2 · Tavily</div><div class="t">🔎 Today's rules</div>
+    <div class="d">Tavily searches detroitmi.gov and local news, then reads the official pages in full.</div></div>
+  <div class="h"><div class="n">Step 3 · Claude</div><div class="t">🧠 Your next steps</div>
+    <div class="d">Claude explains what it means for you, with a source link for every claim.</div></div>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
 
 
 def near_miss_caption(lookup: dict) -> str | None:
@@ -400,6 +428,7 @@ def scroll_to_result_on_phones() -> None:
     )
 
 
+AGAIN_LINK = '<a class="again" href="#top" target="_self">↑ Check another address</a>'
 RESULT_ANCHOR = '<div id="result-anchor"></div><div class="section-label">Result</div>'
 
 # ---------------------------------------------------------------- run
@@ -433,7 +462,8 @@ if run:
     tracker_slot.markdown(tracker_html(counts, "City data", False), unsafe_allow_html=True)
 
     try:
-        with st.status("Researching today's renter rules with Tavily + Claude...", expanded=True) as status:
+        with st.status("Researching today's renter rules with Tavily + Claude (usually 30-45 seconds)...",
+                       expanded=True) as status:
 
             def on_event(kind: str, detail: str) -> None:
                 if kind == "Done":
@@ -455,6 +485,7 @@ if run:
         # The engine re-runs the lookup; show its copy (identical source, latest).
         verdict_slot.markdown(verdict_card(result["lookup"]), unsafe_allow_html=True)
         render_answer(result)
+        st.markdown(AGAIN_LINK, unsafe_allow_html=True)
         # Keep the finished result so other reruns (e.g. changing the model) redraw it instead of clearing it.
         st.session_state.last = {"address": address, "result": result, "counts": counts, "log": log}
     except Exception as exc:  # noqa: BLE001
@@ -477,6 +508,7 @@ elif st.session_state.last:
         for line in last["log"]:
             st.write(line)
     render_answer(result)
+    st.markdown(AGAIN_LINK, unsafe_allow_html=True)
 
 st.divider()
 st.caption(
