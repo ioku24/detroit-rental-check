@@ -90,6 +90,7 @@ st.markdown(
         text-decoration: none !important;}
 /* Land the auto-scroll below Streamlit's opaque 60px header. */
 #result-anchor {scroll-margin-top: 72px;}
+#top {scroll-margin-top: 120px;}
 /* Camera polish: no heading anchor icons, no Deploy button. */
 [data-testid="stHeaderActionElements"], [data-testid="stAppDeployButton"] {display: none !important;}
 /* Primary action in indigo: red is reserved for "not certified". */
@@ -479,7 +480,7 @@ if run:
 
             extra = {"situation": situation or ""} if ENGINE_TAKES_SITUATION else {}
             result = check_rental(address, model=model, on_event=on_event, **extra)
-            status.update(label=done_label(result), state="complete", expanded=True)
+            status.update(label=done_label(result), state="complete", expanded=False)
         tracker_slot.markdown(tracker_html(counts, None, True), unsafe_allow_html=True)
 
         # The engine re-runs the lookup; show its copy (identical source, latest).
@@ -504,7 +505,7 @@ elif st.session_state.last:
         st.caption(near_miss_caption(result["lookup"]))
     st.markdown('<div class="section-label">What we checked, live</div>', unsafe_allow_html=True)
     st.markdown(tracker_html(last["counts"], None, True), unsafe_allow_html=True)
-    with st.expander(done_label(result), expanded=True):
+    with st.expander(done_label(result), expanded=False):
         for line in last["log"]:
             st.write(line)
     render_answer(result)
