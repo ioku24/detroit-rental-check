@@ -462,7 +462,7 @@ if run:
     tracker_slot.markdown(tracker_html(counts, "City data", False), unsafe_allow_html=True)
 
     try:
-        with st.status("Researching today's renter rules with Tavily + Claude (usually 30-45 seconds)...",
+        with st.status("Researching today's renter rules with Tavily + Claude (usually under a minute)...",
                        expanded=True) as status:
 
             def on_event(kind: str, detail: str) -> None:
