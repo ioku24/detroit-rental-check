@@ -36,7 +36,7 @@ Address in, status card out:
 |---|---|
 | ✅ Certified | Active Certificate of Compliance on the city list (expiry date shown) |
 | ⚠️ Expiring | Certificate expires in under 60 days |
-| ⚠️ Registered but not certified | On the city's rental registration list, no active certificate found |
+| ❌ Registered, not certified | On the city's rental registration list, no active certificate found |
 | ❌ Not found | No match on either list (not proof of anything, see limitations) |
 
 Then the answer: **what it means for you**, **your next 3 steps** (each with a link or phone number), **watch out** caveats, and **sources**. A live log shows every city-data query and every Tavily call as it happens.
@@ -117,7 +117,7 @@ Also rejected: water shutoffs (main help program closed to new applicants) and a
 - **Not legal advice.** This is a starting point; contact legal aid or BSEED to act on it.
 - **"Not found" is not proof** a home is uncertified. Address formats differ between datasets.
 - **Data lag:** city data updates on its own schedule; the app shows the dataset's last-updated time.
-- **Matching is by street number plus street name.** Unit numbers and unusual formats can miss or over-match; the app shows the matched address it used.
+- **Matching is by street number plus exact street name** (direction and suffix ignored, so "W. Grand Blvd" = "Grand"). A home with the same number on a similar street (e.g. 35 Grand River Ave vs 35 W Grand Blvd) is listed as a near miss, never counted as a match. Unit numbers and unusual spellings (e.g. "7 Mile" vs "Seven Mile") can still miss; the app shows the matched address it used.
 - Rent escrow status is contested across sources; Claude is instructed to say so rather than pick silently.
 
 ## Credits
