@@ -207,8 +207,12 @@ def short_label(u: str) -> str | None:
     if not host:
         return None
     segs = [x.split("::")[-1] for x in parsed.path.split("/") if x]
-    segs = [x for x in segs if x.lower() not in {"about", "index.html", "node", "b", "form", "term", "taxonomy"}
+    segs = [x for x in segs if x.lower() not in {"about", "index.html", "node", "b", "form", "term", "taxonomy",
+                                                  "featureserver", "mapserver", "query"}
             and not x.isdigit() and not re.fullmatch(r"[0-9a-f]{16,}", x)]
+    if host.endswith("arcgis.com") and segs:
+        # City open-data layers: name the layer, not the map server.
+        host = "city data"
     page = re.sub(r"[-_]+|%20|\.pdf$", " ", segs[-1] if segs else "").strip()
     page = (page[:26] + "…") if len(page) > 27 else page
     return f"{host} · {page}" if page and not page.isdigit() else host
