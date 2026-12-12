@@ -77,6 +77,8 @@ st.markdown(
 .section-label {font-size: .8rem; font-weight: 600; opacity: .65; text-transform: uppercase;
                 letter-spacing: .04em; margin: 1rem 0 .2rem 0;}
 
+/* Land the auto-scroll below Streamlit's opaque 60px header. */
+#result-anchor {scroll-margin-top: 72px;}
 /* Camera polish: no heading anchor icons, no Deploy button. */
 [data-testid="stHeaderActionElements"], [data-testid="stAppDeployButton"] {display: none !important;}
 /* Primary action in indigo: red is reserved for "not certified". */
@@ -386,10 +388,12 @@ def scroll_to_result_on_phones() -> None:
         """<script>
         const w = window.parent;
         if (w.innerWidth <= 640) {
-          setTimeout(() => {
+          // The result keeps growing below the anchor, so an early scroll stops short.
+          // Retry a few times, and only while the anchor is still well below its landing spot (never yank a reader back).
+          [200, 900, 2500].forEach((ms) => setTimeout(() => {
             const el = w.document.getElementById("result-anchor");
-            if (el) el.scrollIntoView({behavior: "smooth", block: "start"});
-          }, 150);
+            if (el && el.getBoundingClientRect().top > 90) el.scrollIntoView({behavior: "smooth", block: "start"});
+          }, ms));
         }
         </script>""",
         height=1,
@@ -409,7 +413,6 @@ if run:
     st.markdown(RESULT_ANCHOR, unsafe_allow_html=True)
     verdict_slot = st.empty()
     near_slot = st.empty()
-    scroll_to_result_on_phones()
 
     # Step 1: city data first, so the renter sees their status in seconds, not after the research.
     with st.spinner("Checking the City of Detroit's live rental lists..."):
@@ -419,6 +422,7 @@ if run:
         verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
         st.stop()
     verdict_slot.markdown(verdict_card(quick), unsafe_allow_html=True)
+    scroll_to_result_on_phones()
     if near_miss_caption(quick):
         near_slot.caption(near_miss_caption(quick))
 
