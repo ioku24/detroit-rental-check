@@ -38,7 +38,7 @@ VERDICT = {
                   "address formats differ and city data can lag."),
     "error": ("neutral", "❓", "Could not check city data", ""),
     "multi_unit": ("warn", "🏢", "Which unit?",
-                   "This building has separate certificates per unit. Add your unit number, then press Check rental."),
+                   "This building has separate city records per unit. Add your unit number, then press Check rental."),
 }
 
 st.set_page_config(page_title="Detroit Rental Check", page_icon="🏠", layout="centered")
@@ -212,6 +212,14 @@ def split_sections(md: str) -> dict:
     return {parts[i].strip(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
 
 
+# City open-data layers the engine cites, by their service name.
+LAYER_NAMES = {
+    "parcel_file_current": "City parcel records",
+    "bseed_building_rental_compliance_public_view": "BSEED rental compliance",
+    "blight_tickets": "City blight tickets",
+}
+
+
 def short_label(u: str) -> str | None:
     """'https://detroitmi.gov/.../rental-certificate' -> 'detroitmi.gov · rental certificate'.
     None for a malformed or hostless URL (e.g. "https://[broken")."""
@@ -228,6 +236,8 @@ def short_label(u: str) -> str | None:
             and not x.isdigit() and not re.fullmatch(r"[0-9a-f]{16,}", x)]
     if host.endswith("arcgis.com") and segs:
         # City open-data layers: name the layer, not the map server.
+        if segs[-1] in LAYER_NAMES:
+            return LAYER_NAMES[segs[-1]]
         host = "city data"
     page = re.sub(r"[-_]+|%20|\.pdf$", " ", segs[-1] if segs else "").strip()
     page = (page[:26] + "…") if len(page) > 27 else page
@@ -370,10 +380,13 @@ def render_property(prop: dict | None) -> None:
             lines.append(f"**Detroit properties this owner holds:** {shown}"
                          f" · **registered:** {_count(prop.get('owner_registered_count'))}"
                          f" · **certified:** {_count(prop.get('owner_certified_count'))}")
-        blight = f"**Open blight tickets:** {_count(prop.get('blight_open'))}"
-        if prop.get("blight_total") is not None:
-            blight += f" of {prop['blight_total']} total"
-        lines.append(blight)
+        if prop.get("blight_total") == 0:
+            lines.append("**Blight tickets:** No blight tickets on record")
+        else:
+            blight = f"**Open blight tickets:** {_count(prop.get('blight_open'))}"
+            if prop.get("blight_total") is not None:
+                blight += f" of {prop['blight_total']} total"
+            lines.append(blight)
         if prop.get("violations_open") is not None:
             lines.append(f"**Open code violations:** {prop['violations_open']}")
         st.markdown("  \n".join(lines))
@@ -498,9 +511,14 @@ with result_area.container():
         # Step 1: city data first, so the renter sees their status in seconds, not after the research.
         with st.spinner("Checking the City of Detroit's live rental lists..."):
             quick = lookup_rental(address)
-        if quick.get("status") == "error" and str(quick.get("detail", "")).startswith("Could not read"):
+        detail = str(quick.get("detail", ""))
+        if quick.get("status") == "error" and detail.startswith("Could not read"):
             # Input problem, not a data problem: ask for a fix instead of spending ~40s of research.
-            verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
+            if detail.startswith("Could not read a street number"):
+                verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
+            else:  # the engine names the specific problem (e.g. a range of house numbers)
+                msg = detail.removeprefix("Could not read a single address: ").strip()
+                verdict_slot.info(f"{msg[:1].upper()}{msg[1:]} Then press Check rental.")
             st.stop()
         if quick.get("status") == "multi_unit":
             # No single home to explain yet: ask for the unit instead of spending ~40s of research.
