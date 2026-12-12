@@ -37,6 +37,8 @@ VERDICT = {
                   "No registration and no certificate found for this address. This is not final proof: "
                   "address formats differ and city data can lag."),
     "error": ("neutral", "❓", "Could not check city data", ""),
+    "multi_unit": ("warn", "🏢", "Which unit?",
+                   "This building has separate certificates per unit. Add your unit number, then press Check rental."),
 }
 
 st.set_page_config(page_title="Detroit Rental Check", page_icon="🏠", layout="centered")
@@ -91,6 +93,8 @@ st.markdown(
 /* Land the auto-scroll below Streamlit's opaque 60px header. */
 #result-anchor {scroll-margin-top: 72px;}
 #top {scroll-margin-top: 120px;}
+/* Focused address box: brand indigo, not Streamlit's default red (reads as an error). */
+[data-testid="stTextInputRootElement"]:focus-within {border-color: #6366F1 !important;}
 /* Camera polish: no heading anchor icons, no Deploy button. */
 [data-testid="stHeaderActionElements"], [data-testid="stAppDeployButton"] {display: none !important;}
 /* Primary action in indigo: red is reserved for "not certified". */
@@ -142,6 +146,16 @@ def verdict_card(lookup: dict) -> str:
     tone, icon, head, sub = VERDICT.get(lookup.get("status"), VERDICT["error"])
     if lookup.get("status") == "error":
         sub = lookup.get("detail") or "The city data service did not answer. Try again in a minute."
+    if lookup.get("status") == "multi_unit":
+        sub = (lookup.get("detail") or sub).rstrip()
+        if sub and sub[-1] not in ".!?":
+            sub += "."
+        units = [str(u) for u in lookup.get("units") or []]
+        if units:
+            shown = ", ".join(units[:12]) + (f" (+{len(units) - 12} more)" if len(units) > 12 else "")
+            sub += f" Units on city record: {shown}."
+        return (f'<div class="verdict v-warn"><div class="head"><span>{icon}</span><span>{html.escape(head)}</span>'
+                f'</div><div class="sub">{html.escape(sub)}</div></div>')
     expired = lookup.get("expired_certificates") or []
     if "{date}" in sub:
         sub = sub.format(date=fmt_date(expired[0].get("expired_date")) if expired else "an earlier date")
@@ -159,6 +173,8 @@ def verdict_card(lookup: dict) -> str:
         facts.append(("Certificate expired", fmt_date(expired[0].get("expired_date"))))
     elif regs:
         facts.append(("Registered", fmt_date(regs[0].get("issued_date"))))
+    if lookup.get("matched_unit"):
+        facts.append(("Unit", lookup["matched_unit"]))
     if lookup.get("cert_data_updated"):
         facts.append(("City data updated", lookup["cert_data_updated"]))
     facts_html = "".join(f"<span>{html.escape(k)}: <b>{html.escape(str(v))}</b></span>" for k, v in facts if v)
@@ -254,14 +270,11 @@ def source_chips(body: str) -> str:
 
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
-    st.header("How it works")
-    st.markdown(
-        "1. 🏛️ **City data**: live check of Detroit's open rental lists\n"
-        "2. 🔎 **Tavily search**: finds today's renter rules on detroitmi.gov and local news\n"
-        "3. 📄 **Tavily extract**: reads the full official pages\n"
-        "4. 🧠 **Claude**: explains what it means for you, with a source for every claim"
+    st.header("About")
+    st.caption(
+        "Detroit Rental Check uses live City of Detroit open data, Tavily web research and Claude. "
+        "Every claim links to its source. Not legal advice."
     )
-    st.divider()
     with st.expander("Advanced"):
         default_idx = MODELS.index(DEFAULT_MODEL) if DEFAULT_MODEL in MODELS else 0
         model = st.selectbox("Claude model", MODELS, index=default_idx)
@@ -417,7 +430,7 @@ def render_answer(result: dict) -> None:
             st.markdown(shorten_links(watch))
     if sources:
         chips, n = source_chips(sources)
-        st.markdown(f'<div class="section-label">{n} sources</div>{chips}', unsafe_allow_html=True)
+        st.markdown(f'<div class="section-label">{n} source{"" if n == 1 else "s"}</div>{chips}', unsafe_allow_html=True)
         with st.expander("Full source links"):
             st.markdown(sources)
     known = {"What this means for you", "Your next 3 steps", "Watch out", "Sources", "Draft message"}
@@ -446,6 +459,24 @@ def scroll_to_result_on_phones() -> None:
 
 
 AGAIN_LINK = '<a class="again" href="#top" target="_self">↑ Check another address</a>'
+
+
+def again_link() -> None:
+    """'↑ Check another address': jump to the top and put the cursor in the address box."""
+    st.markdown(AGAIN_LINK, unsafe_allow_html=True)
+    st.iframe(  # constant script, no user/model input
+        """<script>
+        const d = window.parent.document;
+        d.querySelectorAll("a.again:not([data-focus])").forEach((a) => {
+          a.dataset.focus = "1";
+          a.addEventListener("click", () => setTimeout(() => {
+            const box = d.querySelector('[data-testid="stTextInput"] input');
+            if (box) { box.focus({preventScroll: true}); box.select(); }
+          }, 350));
+        });
+        </script>""",
+        height=1,
+    )
 RESULT_ANCHOR = '<div id="result-anchor"></div><div class="section-label">Result</div>'
 
 # ---------------------------------------------------------------- run
@@ -470,6 +501,10 @@ with result_area.container():
         if quick.get("status") == "error" and str(quick.get("detail", "")).startswith("Could not read"):
             # Input problem, not a data problem: ask for a fix instead of spending ~40s of research.
             verdict_slot.info("Add the house number and street, like **17189 Wisconsin St**, then press Check rental.")
+            st.stop()
+        if quick.get("status") == "multi_unit":
+            # No single home to explain yet: ask for the unit instead of spending ~40s of research.
+            verdict_slot.markdown(verdict_card(quick), unsafe_allow_html=True)
             st.stop()
         verdict_slot.markdown(verdict_card(quick), unsafe_allow_html=True)
         scroll_to_result_on_phones()
@@ -506,7 +541,7 @@ with result_area.container():
             # The engine re-runs the lookup; show its copy (identical source, latest).
             verdict_slot.markdown(verdict_card(result["lookup"]), unsafe_allow_html=True)
             render_answer(result)
-            st.markdown(AGAIN_LINK, unsafe_allow_html=True)
+            again_link()
             # Keep the finished result so other reruns (e.g. changing the model) redraw it instead of clearing it.
             st.session_state.last = {"address": address, "situation": situation or "", "result": result,
                                      "counts": counts, "log": log}
@@ -533,7 +568,7 @@ with result_area.container():
             for line in last["log"]:
                 st.write(line)
         render_answer(result)
-        st.markdown(AGAIN_LINK, unsafe_allow_html=True)
+        again_link()
 
 st.divider()
 st.caption(
