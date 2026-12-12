@@ -184,3 +184,19 @@ def test_situation_steers_first_search(monkeypatch):
 def test_property_fallback_respects_direction():
     p = rc.lookup_property({"input": "320 W Grand Blvd", "status": "not_found", "certificates": [], "registrations": []})
     assert p["status"] == "not_found" and p["owner"] is None
+
+
+def test_blight_retries_once_after_timeout(monkeypatch):
+    calls = {"blight": 0}
+
+    def flaky(url, params=None, timeout=None):
+        if "blight_tickets" in url:
+            calls["blight"] += 1
+            if calls["blight"] == 1:
+                raise requests.exceptions.ReadTimeout("slow")
+            assert timeout == 15
+        return fake_get(url, params, timeout)
+
+    monkeypatch.setattr(rc.requests, "get", flaky)
+    p = rc.lookup_property(LOOKUP)
+    assert calls["blight"] == 2 and p["blight_total"] == 3

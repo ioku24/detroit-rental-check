@@ -84,14 +84,56 @@ TYPE_CANON = {
 }
 
 
-# City data mixes "Seven Mile" / "7 Mile", "Second" / "2nd": compare in digit form.
+# City data mixes "Seven Mile" / "7 Mile", "Second" / "2nd", "Twenty-Second" / "22nd": compare in digit form.
+_ONES = ["ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"]
+_ONES_ORD = ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH"]
+_TEENS = ["TEN", "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN", "NINETEEN"]
+_TEENS_ORD = ["TENTH", "ELEVENTH", "TWELFTH", "THIRTEENTH", "FOURTEENTH", "FIFTEENTH", "SIXTEENTH", "SEVENTEENTH",
+              "EIGHTEENTH", "NINETEENTH"]
+_TENS = ["TWENTY", "THIRTY", "FORTY", "FIFTY", "SIXTY", "SEVENTY", "EIGHTY", "NINETY"]
+_TENS_ORD = ["TWENTIETH", "THIRTIETH", "FORTIETH", "FIFTIETH", "SIXTIETH", "SEVENTIETH", "EIGHTIETH", "NINETIETH"]
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'TH' if 11 <= n % 100 <= 13 else {1: 'ST', 2: 'ND', 3: 'RD'}.get(n % 10, 'TH')}"
+
+
 NUM_WORDS = {
-    "ONE": "1", "TWO": "2", "THREE": "3", "FOUR": "4", "FIVE": "5", "SIX": "6", "SEVEN": "7",
-    "EIGHT": "8", "NINE": "9", "TEN": "10", "ELEVEN": "11", "TWELVE": "12",
-    "FIRST": "1ST", "SECOND": "2ND", "THIRD": "3RD", "FOURTH": "4TH", "FIFTH": "5TH", "SIXTH": "6TH",
-    "SEVENTH": "7TH", "EIGHTH": "8TH", "NINTH": "9TH", "TENTH": "10TH", "ELEVENTH": "11TH", "TWELFTH": "12TH",
+    **{w: str(i) for i, w in enumerate(_ONES, 1)}, **{w: _ordinal(i) for i, w in enumerate(_ONES_ORD, 1)},
+    **{w: str(i) for i, w in enumerate(_TEENS, 10)}, **{w: _ordinal(i) for i, w in enumerate(_TEENS_ORD, 10)},
+    **{w: str(i * 10) for i, w in enumerate(_TENS, 2)}, **{w: _ordinal(i * 10) for i, w in enumerate(_TENS_ORD, 2)},
 }
-WORD_FOR = {v: k for k, v in NUM_WORDS.items()}
+
+
+def _first_word(n: int, ordinal: bool) -> str:
+    """First word of n (1-99) spelled out: 25, ordinal -> 'TWENTY' (Twenty-Fifth); 7 -> 'SEVEN'."""
+    if n < 10:
+        return (_ONES_ORD if ordinal else _ONES)[n - 1]
+    if n < 20:
+        return (_TEENS_ORD if ordinal else _TEENS)[n - 10]
+    return (_TENS_ORD if ordinal and n % 10 == 0 else _TENS)[n // 10 - 2]
+
+
+# Digit form -> first spelled word, so the city query also finds the spelled-out street name.
+WORD_FOR = {**{str(n): _first_word(n, False) for n in range(1, 100)},
+            **{_ordinal(n): _first_word(n, True) for n in range(1, 100)}}
+
+
+def _numberize(tokens: list[str]) -> list[str]:
+    """['TWENTY', 'FIFTH'] -> ['25TH']; ['SEVEN', 'MILE'] -> ['7', 'MILE']."""
+    out, i = [], 0
+    while i < len(tokens):
+        t, nxt = tokens[i], tokens[i + 1] if i + 1 < len(tokens) else None
+        if t in _TENS and nxt in _ONES + _ONES_ORD:
+            n = (_TENS.index(t) + 2) * 10 + (_ONES + _ONES_ORD).index(nxt) % 9 + 1
+            out.append(_ordinal(n) if nxt in _ONES_ORD else str(n))
+            i += 2
+            continue
+        out.append(NUM_WORDS.get(t, t))
+        i += 1
+    return out
+
+
 CITY_STATE = {"DETROIT", "MI", "MICH", "MICHIGAN"}
 
 
@@ -113,7 +155,7 @@ def split_street(tokens: list[str]) -> tuple[str | None, str, str | None]:
         typ = TYPE_CANON[tokens.pop()]
     if prefix is None and len(tokens) > 1 and tokens[0] in DIR_CANON:
         prefix = DIR_CANON[tokens.pop(0)]
-    return prefix, " ".join(NUM_WORDS.get(t, t) for t in tokens), typ
+    return prefix, " ".join(_numberize(tokens)), typ
 
 
 def street_key(name: str) -> str:
@@ -124,9 +166,8 @@ def street_key(name: str) -> str:
 def parse_street_input(address: str) -> tuple[int | None, str | None, str | None, str | None]:
     """'100-110 W Grand Blvd Apt 2, Detroit MI' -> (100, 'W', 'GRAND', 'BLVD')."""
     a = address.upper().split(",")[0]
-    a = re.sub(r"\b(APT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a).strip()
+    a = re.sub(r"\b(APT|APARTMENT|UNIT|STE|SUITE)\b\.?\s*\S+|#\s*\S+", " ", a).strip()
     a = re.sub(r"\s\d{5}-\d{4}$", "", a)  # ZIP+4, e.g. 48221-1234
-    a = re.sub(r"^(\d+)\s*-\s*\d+[A-Z]?\b", r"\1", a)  # range '100-110 Main' -> 100
     a = re.sub(r"^(\d+)\s+\d+/\d+\b", r"\1", a)        # fraction '123 1/2 Main' -> 123
     a = re.sub(r"^(\d+)[A-Z]\b", r"\1", a)                # letter '100A Main' -> 100
     tokens = _tokens(a)
@@ -140,6 +181,25 @@ def parse_street_input(address: str) -> tuple[int | None, str | None, str | None
         return int(tokens[0]), None, None, None
     prefix, name, typ = split_street(street)
     return int(tokens[0]), prefix, (name or None), typ
+
+
+UNIT_RE = re.compile(r"(?:\b(?:APT|APARTMENT|UNIT|STE|SUITE)\b\.?\s*#?|#)\s*([A-Z0-9]+(?:[/-][A-Z0-9]+)*)")
+
+
+def parse_unit(text: str | None) -> str | None:
+    """'4535 Cadieux Rd, Apt 46' -> '46'; '4535 CADIEUX UNIT 38/206' -> '38/206'; '16233 Joy Rd, #B' -> 'B'."""
+    m = UNIT_RE.search((text or "").upper())
+    return m.group(1) if m else None
+
+
+def _unit_aliases(unit: str) -> set[str]:
+    """'48/216' -> {'48', '216'} (the city lists some units under two numbers); '046' -> {'46'}."""
+    return {part.lstrip("0") or "0" for part in unit.split("/") if part}
+
+
+def _unit_sort_key(unit: str) -> tuple:
+    m = re.match(r"\d+", unit)
+    return (int(m.group()) if m else 10**9, unit)
 
 
 def parse_address(address: str) -> tuple[int | None, str | None]:
@@ -211,10 +271,14 @@ def _last_updated(layer: str) -> str | None:
 def lookup_rental(address: str) -> dict:
     """Check the City of Detroit's live rental lists for one address.
 
-    status: "certified" | "expiring" (<60 days) | "expired" | "registered_only" | "not_found" | "error"
+    status: "certified" | "expiring" (<60 days) | "expired" | "registered_only" | "not_found" | "multi_unit" | "error"
     """
-    number, prefix, street, typ = parse_street_input(address)
     result: dict = {"input": address, "sources": [CERT_PAGE, REG_PAGE]}
+    if re.match(r"^\s*\d+\s*-\s*\d+", address or ""):  # '100-110 Main St' could be any of 11 homes
+        result.update(status="error", detail="Could not read a single address: that looks like a range of house "
+                                              "numbers. Enter your own home's address, like '17189 Wisconsin St'.")
+        return result
+    number, prefix, street, typ = parse_street_input(address)
     if number is None or street is None:
         result.update(status="error", detail="Could not read a street number and name. Try '17189 Wisconsin St'.")
         return result
@@ -241,6 +305,24 @@ def lookup_rental(address: str) -> dict:
         near = sorted({r.get("address") for r in certs + regs if r.get("address")} | set(near))
         certs, regs = [], []
         result["ambiguous"] = True
+    # Certificates are per unit. With a unit typed, only that unit's records count (unit-less records only
+    # when the city lists no units here). Without one, a building with several units gets no verdict.
+    unit = parse_unit(address)
+    record_units = {u for r in certs + regs if (u := parse_unit(r.get("address")))}
+    if unit:
+        result["matched_unit"] = unit
+        if record_units:
+            mine = lambda r: (u := parse_unit(r.get("address"))) and _unit_aliases(u) & _unit_aliases(unit)
+            certs, regs = [c for c in certs if mine(c)], [r for r in regs if mine(r)]
+    elif len(record_units) > 1:
+        units = sorted(record_units, key=_unit_sort_key)
+        example = f"{address.split(',')[0].strip()} Apt {units[0].split('/')[0]}"
+        result.update(status="multi_unit", units=units, certificates=[], expired_certificates=[], registrations=[],
+                      matched_street=" ".join(x for x in (prefix, street, typ) if x),
+                      detail=f"This building has {len(units)} units with separate certificates. "
+                             f"Add your unit number, like '{example}'.",
+                      cert_data_updated=_last_updated(CERT_LAYER), reg_data_updated=_last_updated(REG_LAYER))
+        return result
     today = _today()
     valid = [c for c in certs if (_days_left(c, today) is None or _days_left(c, today) >= 0)]
     expired = [c for c in certs if c not in valid]
@@ -268,9 +350,9 @@ def lookup_rental(address: str) -> dict:
 
 # ---------------------------------------------------------------- 1b. Property facts (owner, blight)
 
-def _arcgis(layer: str, where: str, fields: str, **extra) -> list[dict]:
+def _arcgis(layer: str, where: str, fields: str, timeout: float = PROPERTY_TIMEOUT, **extra) -> list[dict]:
     r = requests.get(f"{layer}/query", params={"where": where, "outFields": fields, "f": "json", **extra},
-                     timeout=PROPERTY_TIMEOUT)
+                     timeout=timeout)
     r.raise_for_status()
     data = r.json()
     if "error" in data:
@@ -300,8 +382,15 @@ def _owner_portfolio(owner: str) -> dict:
 
 def _blight(parcel_id: str) -> dict:
     """Blight tickets on this parcel. Owner-name fields are never requested (privacy)."""
-    rows = _arcgis(BLIGHT_LAYER, f"parcel_id = '{_sql(parcel_id)}'",
-                   "ticket_number,ticket_issued_date,ordinance_description,amt_fine,amt_balance_due,payment_status")
+    for attempt in (1, 2):  # the city's ticket service is slow at times: 15s, one retry
+        try:
+            rows = _arcgis(BLIGHT_LAYER, f"parcel_id = '{_sql(parcel_id)}'",
+                           "ticket_number,ticket_issued_date,ordinance_description,amt_fine,amt_balance_due,"
+                           "payment_status", timeout=15)
+            break
+        except requests.exceptions.Timeout:
+            if attempt == 2:
+                raise
     rows.sort(key=lambda r: str(r.get("ticket_issued_date") or ""), reverse=True)
     cutoff = (_today() - dt.timedelta(days=5 * 365)).isoformat()
     shown = [r for r in rows if str(r.get("ticket_issued_date") or "")[:10] >= cutoff or (r.get("amt_balance_due") or 0) > 0]
@@ -374,6 +463,7 @@ STATUS_TEXT = {
     "registered_only": "❌ Registered as a rental, but NO active Certificate of Compliance",
     "not_found": "❌ Not found on the city's rental lists (no registration, no certificate)",
     "expired": "❌ Certificate of Compliance EXPIRED (no active certificate)",
+    "multi_unit": "❓ Several units here have separate certificates: add your unit number",
     "error": "❓ Could not check city data",
 }
 
@@ -528,6 +618,11 @@ def check_rental(
     on_event("City data", f"Checking Detroit's live rental lists for '{address}'")
     lookup = lookup_rental(address)
     on_event("City data", STATUS_TEXT[lookup["status"]])
+    if lookup["status"] == "multi_unit":  # no verdict without a unit: ask, don't research
+        on_event("Done", "Unit number needed")
+        return {"lookup": lookup, "property": {"status": "not_found"}, "situation": situation,
+                "status_text": STATUS_TEXT["multi_unit"], "answer": lookup["detail"], "tool_calls": 0,
+                "seconds": round(time.time() - started, 1), "model": model}
     on_event("Property data", "Looking up the owner, their other Detroit properties and blight tickets")
     prop = lookup_property(lookup)
     if prop["status"] == "ok":

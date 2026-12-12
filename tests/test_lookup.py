@@ -40,9 +40,17 @@ CERTS = [
     row(600, "Soon", type_="St", expired=SOON, days=400),
     row(700, "Nulladdr", type_="St"),
     row(700, "Nulladdress", type_="St", address=None),
+    row(700, "Nulladdrx", type_="St"),                   # string address, also not a match
 ]
 CERTS[-1]["address"] = None
+CERTS += [row(4535, "Cadieux", type_="Rd", address=a) for a in (
+    "4535 Cadieux Rd, Apt 15", "4535 Cadieux Rd, Apt 46", "4535 CADIEUX APT 48/216", "4535 CADIEUX UNIT 38/206")]
+CERTS += [row(16233, "Joy", type_="Rd", address="16233 Joy Rd, #B"),
+          row(2500, "25th", type_="St"), row(900, "Twenty-Second", type_="St")]
 REGS = [
+    row(4535, "Cadieux", type_="Rd", address="4535 Cadieux Rd"),
+    row(4535, "Cadieux", type_="Rd", address="4535 Cadieux Rd, Apt 23"),
+    row(4535, "Cadieux", type_="Rd", address="4535 Cadieux Rd, Apt 46"),
     row(17189, "Wisconsin", type_="St"),
     row(12772, "Griggs", type_="St"),
     row(15330, "Asbury", type_="Park"),
@@ -145,9 +153,50 @@ def test_expiring_uses_date():
     assert status("600 Soon St") == "expiring"
 
 
-@pytest.mark.parametrize("address", ["100-110 Main St", "100 - 110 Main St", "123 1/2 Main St", "100A Main St"])
-def test_ranges_fractions_unit_letters(address):
+@pytest.mark.parametrize("address", ["123 1/2 Main St", "100A Main St"])
+def test_fractions_and_unit_letters(address):
     assert status(address) == "certified"
+
+
+@pytest.mark.parametrize("address", ["100-110 Main St", "100 - 110 Main St", "100-99999 Main St"])
+def test_range_asks_for_single_address(address):
+    # 100-99999 used to come back certified from 100 alone
+    res = rc.lookup_rental(address)
+    assert res["status"] == "error" and res["detail"].startswith("Could not read")
+
+
+# ---- Phase 8: certificates are per unit
+@pytest.mark.parametrize("address,want", [
+    ("4535 Cadieux Rd Apt 46", "certified"),
+    ("4535 Cadieux Rd, Apt 46", "certified"),          # unit after a comma
+    ("4535 Cadieux Rd #46", "certified"),
+    ("4535 Cadieux Rd Unit 38", "certified"),          # record 'UNIT 38/206'
+    ("4535 Cadieux Rd Apt 216", "certified"),          # record 'APT 48/216'
+    ("4535 Cadieux Rd Apt 23", "registered_only"),     # used to show another unit's certificate
+    ("4535 Cadieux Rd Apt 12", "not_found"),
+    ("16233 Joy Rd", "certified"),                     # only one unit on file: no question to ask
+    ("16233 Joy Rd #B", "certified"),
+])
+def test_units(address, want):
+    assert status(address) == want
+
+
+def test_building_without_unit_is_multi_unit():
+    res = rc.lookup_rental("4535 Cadieux Rd")
+    assert res["status"] == "multi_unit"
+    assert res["detail"].startswith("This building has") and "Add your unit number" in res["detail"]
+    assert {"15", "46", "48/216", "38/206", "23"} <= set(res["units"])
+    assert res["certificates"] == [] and res["registrations"] == []
+
+
+# ---- Phase 8: spelled-out ordinal street names
+@pytest.mark.parametrize("address", ["2500 Twenty-Fifth St", "2500 twenty fifth street", "2500 25th St"])
+def test_spelled_ordinal_input(address):
+    assert status(address) == "certified"
+
+
+def test_spelled_ordinal_in_city_data():
+    assert status("900 22nd St") == "certified"
 
 
 def test_park_as_street_type():
@@ -156,6 +205,8 @@ def test_park_as_street_type():
 
 
 def test_null_address_in_city_data_does_not_crash():
+    # Two rows at 700: one with a string address that does not match the street, one with a None address.
+    # The near-miss list then mixes str and None, which crashed sorted() before the guard.
     assert status("700 Nulladdr St") == "certified"
 
 
