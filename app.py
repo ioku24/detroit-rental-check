@@ -343,12 +343,22 @@ def render_property(prop: dict | None) -> None:
     with st.container(border=True):
         st.markdown("#### 🏘️ Your landlord & this property")
         owner = prop.get("owner") or "not listed"
-        lines = [f"**Owner on city record:** {owner}"]
-        if prop.get("owner_property_count") is not None:
-            lines.append(f"**Properties this owner holds:** {_count(prop.get('owner_property_count'))}"
+        where = ", ".join(x for x in (prop.get("owner_city"), prop.get("owner_state")) if x)
+        lines = [f"**Owner on city record:** {owner}" + (f" ({where})" if where else "")]
+        if prop.get("owner_out_of_state"):
+            lines.append("**Out-of-state owner:** the mailing address on record is outside Michigan")
+        n = prop.get("owner_property_count")
+        if n is not None:
+            shown = f"{n}+" if prop.get("owner_property_count_capped") else str(n)
+            lines.append(f"**Detroit properties this owner holds:** {shown}"
+                         f" · **registered:** {_count(prop.get('owner_registered_count'))}"
                          f" · **certified:** {_count(prop.get('owner_certified_count'))}")
-        lines.append(f"**Open blight tickets:** {_count(prop.get('blight_open'))}"
-                     f" · **Open code violations:** {_count(prop.get('violations_open'))}")
+        blight = f"**Open blight tickets:** {_count(prop.get('blight_open'))}"
+        if prop.get("blight_total") is not None:
+            blight += f" of {prop['blight_total']} total"
+        lines.append(blight)
+        if prop.get("violations_open") is not None:
+            lines.append(f"**Open code violations:** {prop['violations_open']}")
         st.markdown("  \n".join(lines))
         tickets = prop.get("blight_tickets") or []
         if tickets:
@@ -360,6 +370,8 @@ def render_property(prop: dict | None) -> None:
             st.markdown("**Code violations**\n" + "\n".join(
                 f"- {v.get('date') or ''} · {v.get('description') or 'violation'} · {v.get('status') or ''}"
                 for v in viols[:5]))
+        for note in prop.get("notes") or []:
+            st.caption(note)
         srcs = [u for u in (prop.get("sources") or []) if short_label(u)]
         if srcs:
             st.caption("Source: " + " · ".join(f"[{short_label(u)}]({u})" for u in srcs))
