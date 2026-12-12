@@ -261,6 +261,7 @@ dependencies = [
     { name = "requests" },
     { name = "streamlit" },
     { name = "tavily-python" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -275,6 +276,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.31" },
     { name = "streamlit", specifier = ">=1.40" },
     { name = "tavily-python", specifier = ">=0.7.0" },
+    { name = "tzdata", specifier = ">=2026.6" },
 ]
 
 [package.metadata.requires-dev]

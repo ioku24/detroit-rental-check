@@ -25,6 +25,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 import anthropic
 import requests
@@ -33,6 +34,7 @@ from anthropic import Anthropic
 from dotenv import find_dotenv, load_dotenv
 from tavily import TavilyClient
 
+DETROIT = ZoneInfo("America/Detroit")  # city data and renters are on Detroit time, the cloud server is UTC
 DEFAULT_MODEL = "claude-sonnet-5-5"  # switch: --model claude-opus-5-5
 
 # City of Detroit open data (BSEED), ArcGIS feature layers.
@@ -47,12 +49,22 @@ COMPLIANCE_VIEW = f"{ARCGIS}/bseed_building_rental_compliance_public_view/Featur
 PROPERTY_TIMEOUT = 10  # seconds per call; property facts are best-effort and never block the answer
 
 DIR_CANON = {"N": "N", "NORTH": "N", "S": "S", "SOUTH": "S", "E": "E", "EAST": "E", "W": "W", "WEST": "W"}
+# Landlord / property-management marketing sites: never a source for renter advice.
+EXCLUDE_DOMAINS = [
+    "greatlakespmg.com", "biggerpockets.com", "turbotenant.com", "rentecdirect.com", "avail.co",
+    "rentprep.com", "landlordology.com", "landlordstudio.com", "baselane.com", "rentredi.com",
+    "zillow.com", "apartments.com", "realtor.com", "redfin.com",
+]
 LOCAL_NEWS = [
     "bridgedetroit.com", "outliermedia.org", "freep.com", "detroitnews.com",
     "cbsnews.com", "clickondetroit.com", "planetdetroit.org", "michiganlegalhelp.org",
 ]
 
 EventFn = Callable[[str, str], None]
+
+
+def _today() -> dt.date:
+    return dt.datetime.now(DETROIT).date()
 
 
 def _noop(kind: str, detail: str) -> None:
@@ -157,7 +169,7 @@ def _days_left(cert: dict, today: dt.date) -> int | None:
     value = cert.get("expired_date")
     try:
         if isinstance(value, (int, float)):
-            return (dt.datetime.fromtimestamp(value / 1000).date() - today).days
+            return (dt.datetime.fromtimestamp(value / 1000, tz=DETROIT).date() - today).days
         if value:
             return (dt.date.fromisoformat(str(value)[:10]) - today).days
     except (ValueError, OSError):
@@ -190,7 +202,7 @@ def _last_updated(layer: str) -> str | None:
     try:
         info = requests.get(layer, params={"f": "json"}, timeout=20).json()
         ms = info.get("editingInfo", {}).get("lastEditDate")
-        return dt.datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M") if ms else None
+        return dt.datetime.fromtimestamp(ms / 1000, tz=DETROIT).strftime("%Y-%m-%d %H:%M %Z") if ms else None
     except Exception:
         return None
 
@@ -223,7 +235,7 @@ def lookup_rental(address: str) -> dict:
     near = sorted({r.get("address") for r in certs + regs if r.get("address")}
                   - {r.get("address") for r in exact(certs) + exact(regs)})
     certs, regs = exact(certs), exact(regs)
-    today = dt.date.today()
+    today = _today()
     valid = [c for c in certs if (_days_left(c, today) is None or _days_left(c, today) >= 0)]
     expired = [c for c in certs if c not in valid]
     if near:
@@ -269,7 +281,7 @@ def _owner_portfolio(owner: str) -> dict:
     parcels = [r["parcel_id"] for r in _arcgis(PARCEL_LAYER, f"taxpayer_1 = '{_sql(owner)}'", "parcel_id",
                                                resultRecordCount=200) if r.get("parcel_id")]
     registered = certified = 0
-    today = dt.date.today().isoformat()
+    today = _today().isoformat()
     for i in range(0, len(parcels), 100):
         ids = ",".join(f"'{_sql(p)}'" for p in parcels[i:i + 100])
         for row in _arcgis(COMPLIANCE_VIEW, f"parcel_id IN ({ids})",
@@ -285,7 +297,7 @@ def _blight(parcel_id: str) -> dict:
     rows = _arcgis(BLIGHT_LAYER, f"parcel_id = '{_sql(parcel_id)}'",
                    "ticket_number,ticket_issued_date,ordinance_description,amt_fine,amt_balance_due,payment_status")
     rows.sort(key=lambda r: str(r.get("ticket_issued_date") or ""), reverse=True)
-    cutoff = (dt.date.today() - dt.timedelta(days=5 * 365)).isoformat()
+    cutoff = (_today() - dt.timedelta(days=5 * 365)).isoformat()
     shown = [r for r in rows if str(r.get("ticket_issued_date") or "")[:10] >= cutoff or (r.get("amt_balance_due") or 0) > 0]
     return {
         "blight_total": len(rows),
@@ -391,7 +403,8 @@ TOOLS = [
 def run_tool(client: TavilyClient, name: str, args: dict) -> dict:
     """Execute one Tavily call. Results are trimmed to keep Claude's context small."""
     if name == "tavily_search":
-        kwargs: dict = {"query": args["query"], "search_depth": "advanced", "max_results": 5, "timeout": 30}
+        kwargs: dict = {"query": args["query"], "search_depth": "advanced", "max_results": 5, "timeout": 30,
+                        "exclude_domains": EXCLUDE_DOMAINS}
         if args.get("time_range"):
             kwargs["time_range"] = args["time_range"]
         if args.get("include_domains"):
@@ -447,7 +460,15 @@ about 3-5 searches and 1-2 extracts, then answer.
 Rules:
 - Cite a source URL inline for every factual claim. Only use URLs, phone numbers and organization names \
 that appear in the lookup or tool results. Never invent them.
-- If sources disagree or look out of date (e.g. escrow program launch), say so plainly.
+- If sources disagree or look out of date, say so plainly.
+- Cite only government, court, legal-aid, tenant-organization and news sources. Never cite landlord or \
+property-management company sites.
+- Rent escrow: never tell the renter to stop paying or withhold rent. Mention the city's rent escrow program \
+only as "confirm its current status before relying on it", with the source and that source's date. If sources \
+conflict, or none confirms the program is operating today, say so explicitly under "Watch out".
+- Keep the next steps in this order unless the status makes one irrelevant: (1) file a complaint / request an \
+inspection with the City, (2) get free legal help (first if the renter mentions an eviction notice or court \
+date), (3) rent escrow, with the caveat above.
 - A "not found" lookup is not final proof: address formats differ and data can lag. Say that.
 - If the lookup lists other_streets_same_number, mention them once in case the renter meant one of those \
 streets, but base the status only on the exact match.
@@ -499,7 +520,7 @@ def check_rental(
 
     client = Anthropic(timeout=90.0, max_retries=1)  # fail fast in a live demo, not after 10 min
     tav = TavilyClient()
-    system = SYSTEM.format(today=dt.date.today().isoformat(), news=", ".join(LOCAL_NEWS))
+    system = SYSTEM.format(today=_today().isoformat(), news=", ".join(LOCAL_NEWS))
     messages: list = [{
         "role": "user",
         "content": (

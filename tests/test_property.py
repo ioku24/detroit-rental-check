@@ -136,3 +136,29 @@ def test_check_rental_situation_and_property(monkeypatch):
     assert "## Draft message" in fake.seen[0]["system"]
     assert res["property"]["owner"] == "ACME RENTALS LLC" and res["situation"] == "Eviction notice"
     assert "Property data" in events and "## Draft message" in res["answer"]
+
+
+# ---- time zone: the cloud server runs in UTC, the city and renters are on Detroit time
+def test_last_updated_is_detroit_time(monkeypatch):
+    epoch_ms = int(dt.datetime(2026, 12, 12, 9, 26, tzinfo=dt.timezone.utc).timestamp() * 1000)  # 04:26 EST
+    monkeypatch.setattr(rc.requests, "get", lambda *a, **k: Resp({"editingInfo": {"lastEditDate": epoch_ms}}))
+    assert rc._last_updated("layer") == "2026-12-12 04:26 EST"
+
+
+def test_epoch_expiry_uses_detroit_date():
+    # 2027-01-01 03:00 UTC is still Dec 31 in Detroit
+    epoch_ms = int(dt.datetime(2027, 1, 1, 3, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+    assert rc._days_left({"expired_date": epoch_ms}, dt.date(2026, 12, 31)) == 0
+
+
+# ---- sources and escrow guardrails reach Tavily / Claude
+def test_search_excludes_property_management_sites():
+    seen = {}
+    client = SimpleNamespace(search=lambda **kw: seen.update(kw) or {"results": []})
+    rc.run_tool(client, "tavily_search", {"query": "detroit rent escrow"})
+    assert "greatlakespmg.com" in seen["exclude_domains"]
+
+
+def test_prompt_has_escrow_and_source_rules():
+    assert "never tell the renter to stop paying or withhold rent" in rc.SYSTEM
+    assert "Never cite landlord or property-management company sites" in rc.SYSTEM
