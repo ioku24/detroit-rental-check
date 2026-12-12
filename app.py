@@ -1,5 +1,6 @@
 """Detroit Rental Check - Streamlit UI over rental_check.py (UI only; no business logic)."""
 import html
+import inspect
 import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -15,6 +16,10 @@ EXAMPLE_CERTIFIED = "17189 Wisconsin St"
 EXAMPLE_NOT_CERTIFIED = "12772 Griggs St"
 MODELS = ["claude-sonnet-5-5", "claude-opus-5-5"]
 STEPS = [("City data", "🏛️"), ("Tavily search", "🔎"), ("Tavily extract", "📄"), ("Claude", "🧠")]
+LOG_ICONS = {**dict(STEPS), "Property data": "🏘️"}
+SITUATIONS = ["No heat / repairs", "Eviction notice", "Rent question", "Just checking"]
+# Pass situation= only once the engine accepts it, so this UI works before and after that engine change.
+ENGINE_TAKES_SITUATION = "situation" in inspect.signature(check_rental).parameters
 
 # Verdict card copy, keyed by lookup status: (tone, icon, headline, plain one-liner)
 VERDICT = {
@@ -259,6 +264,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+situation = st.pills("What's going on? (optional)", SITUATIONS, key="situation")
+
 with st.form("check", border=False):
     c_in, c_btn = st.columns([4, 1.3], vertical_alignment="bottom")
     with c_in:
@@ -294,11 +301,52 @@ def done_label(result: dict) -> str:
             f"· {result.get('model', '')} · live log of every call")
 
 
+def _count(v) -> str:
+    return "unknown" if v is None else str(v)
+
+
+def render_property(prop: dict | None) -> None:
+    """'Your landlord & this property' from the city's owner, blight and violation data."""
+    if not prop or prop.get("status") != "ok":
+        return
+    with st.container(border=True):
+        st.markdown("#### 🏘️ Your landlord & this property")
+        owner = prop.get("owner") or "not listed"
+        lines = [f"**Owner on city record:** {owner}"]
+        if prop.get("owner_property_count") is not None:
+            lines.append(f"**Properties this owner holds:** {_count(prop.get('owner_property_count'))}"
+                         f" · **certified:** {_count(prop.get('owner_certified_count'))}")
+        lines.append(f"**Open blight tickets:** {_count(prop.get('blight_open'))}"
+                     f" · **Open code violations:** {_count(prop.get('violations_open'))}")
+        st.markdown("  \n".join(lines))
+        tickets = prop.get("blight_tickets") or []
+        if tickets:
+            st.markdown("**Blight tickets**\n" + "\n".join(
+                f"- {t.get('issued') or ''} · {t.get('violation') or 'violation'} · {t.get('status') or ''}"
+                + (f" · ${t['amount_due']} due" if t.get("amount_due") else "") for t in tickets[:5]))
+        viols = prop.get("violations") or []
+        if viols:
+            st.markdown("**Code violations**\n" + "\n".join(
+                f"- {v.get('date') or ''} · {v.get('description') or 'violation'} · {v.get('status') or ''}"
+                for v in viols[:5]))
+        srcs = [u for u in (prop.get("sources") or []) if short_label(u)]
+        if srcs:
+            st.caption("Source: " + " · ".join(f"[{short_label(u)}]({u})" for u in srcs))
+
+
+def render_draft(body: str) -> None:
+    with st.container(border=True):
+        st.markdown("#### ✉️ Draft message")
+        st.caption("Copy it with the button at the top right of the box, then edit it before you send it.")
+        st.code(body.strip(), language=None, wrap_lines=True)
+
+
 def render_answer(result: dict) -> None:
     """Claude's answer as cards; inline raw URLs get short labels, sources become chips."""
     answer = result.get("answer") or ""
     sections = split_sections(answer)
     if not sections:
+        render_property(result.get("property"))
         st.markdown(shorten_links(answer) if answer else "Claude did not return an answer. Try again.")
         return
     meaning = sections.get("What this means for you")
@@ -309,10 +357,14 @@ def render_answer(result: dict) -> None:
         with st.container(border=True):
             st.markdown("#### What this means for you")
             st.markdown(shorten_links(meaning))
+    render_property(result.get("property"))
     if steps:
         with st.container(border=True):
             st.markdown("#### Your next 3 steps")
             st.markdown(shorten_links(steps))
+    draft = sections.get("Draft message")
+    if draft:
+        render_draft(draft)
     if watch:
         with st.expander("⚠️ Watch out", expanded=True):
             st.markdown(shorten_links(watch))
@@ -321,7 +373,7 @@ def render_answer(result: dict) -> None:
         st.markdown(f'<div class="section-label">{n} sources</div>{chips}', unsafe_allow_html=True)
         with st.expander("Full source links"):
             st.markdown(sources)
-    known = {"What this means for you", "Your next 3 steps", "Watch out", "Sources"}
+    known = {"What this means for you", "Your next 3 steps", "Watch out", "Sources", "Draft message"}
     for head, body in sections.items():
         if head not in known:
             st.markdown(f"#### {head}\n{shorten_links(body)}")
@@ -387,11 +439,12 @@ if run:
                 elif kind != "City data":
                     counts[kind] = counts.get(kind, 0) + 1
                 tracker_slot.markdown(tracker_html(counts, kind, False), unsafe_allow_html=True)
-                line = f"{dict(STEPS).get(kind, '•')} **{kind}**: {detail}"
+                line = f"{LOG_ICONS.get(kind, '•')} **{kind}**: {detail}"
                 log.append(line)
                 st.write(line)
 
-            result = check_rental(address, model=model, on_event=on_event)
+            extra = {"situation": situation or ""} if ENGINE_TAKES_SITUATION else {}
+            result = check_rental(address, model=model, on_event=on_event, **extra)
             status.update(label=done_label(result), state="complete", expanded=True)
         tracker_slot.markdown(tracker_html(counts, None, True), unsafe_allow_html=True)
 
